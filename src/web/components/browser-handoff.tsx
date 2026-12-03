@@ -1,12 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, LockKeyhole, Maximize2, Minimize2, RotateCw } from './icons';
-import type { BrowserHandoffInput } from '../../shared/browser-handoff';
+import type {
+  BrowserHandoffField,
+  BrowserHandoffInput,
+  BrowserHandoffPage,
+} from '../../shared/browser-handoff';
 import { ApiError, api, apiStream, errorMessage } from '../lib/api';
 import { browserFrames } from '../lib/browser-frames';
 import { analyticsForCurrentSession } from '../lib/analytics';
 import { isPrimaryModifier } from '../lib/navigation';
 import { BrandMark } from './brand';
+import {
+  BrowserHandoffFieldBar,
+  BrowserHandoffPicker,
+  onTypingField,
+  picked,
+  type BrowserHandoffControl,
+} from './browser-handoff-field';
 import { Button, Loading } from './ui';
 
 const namedKeys = new Set([
@@ -58,6 +69,13 @@ export function BrowserHandoff({
   onKeep?(keep: boolean): void;
 }) {
   const screen = useRef<HTMLDivElement>(null);
+  const picture = useRef<HTMLImageElement>(null);
+  const control = useRef<BrowserHandoffControl>(null);
+  const finger = useRef<{ x: number; y: number } | null>(null);
+  const [touch] = useState(() => window.matchMedia('(pointer: coarse)').matches);
+  const [page, setPage] = useState<BrowserHandoffPage>();
+  const [focus, setFocus] = useState<BrowserHandoffField | null>(null);
+  const [taps, setTaps] = useState(0);
   const dialog = useRef<HTMLDivElement>(null);
   const pending = useRef<BrowserHandoffInput[]>([]);
   const sending = useRef<Promise<void> | null>(null);
@@ -202,29 +220,68 @@ export function BrowserHandoff({
       last.text.length + input.text.length <= textPiece
     )
       queued[queued.length - 1] = { type: 'text', text: last.text + input.text };
+    else if (last?.type === 'code' && input.type === 'code') queued[queued.length - 1] = input;
     else queued.push(input);
     void flush().catch(() => {});
   }
 
-  function point(event: React.MouseEvent<HTMLImageElement>) {
-    const element = event.currentTarget;
+  function drawn(element: HTMLImageElement) {
     const box = element.getBoundingClientRect();
     if (!box.width || !box.height || !naturalSize.width || !naturalSize.height) return null;
     const scale = Math.min(box.width / naturalSize.width, box.height / naturalSize.height);
     const width = naturalSize.width * scale;
     const height = naturalSize.height * scale;
-    const x = (event.clientX - box.left - (box.width - width) / 2) / width;
-    const y = (event.clientY - box.top - (box.height - height) / 2) / height;
+    return {
+      scale,
+      width,
+      height,
+      left: box.left + (box.width - width) / 2,
+      top: box.top + (box.height - height) / 2,
+    };
+  }
+
+  function point(element: HTMLImageElement, clientX: number, clientY: number) {
+    const shown = drawn(element);
+    if (!shown) return null;
+    const x = (clientX - shown.left) / shown.width;
+    const y = (clientY - shown.top) / shown.height;
     return x < 0 || x > 1 || y < 0 || y > 1 ? null : { x, y };
   }
 
+  function over([left, top, width, height]: readonly [number, number, number, number]) {
+    const shown = picture.current && drawn(picture.current);
+    const frame = screen.current?.getBoundingClientRect();
+    if (!shown || !frame) return undefined;
+    return {
+      left: shown.left - frame.left + left * shown.width,
+      top: shown.top - frame.top + top * shown.height,
+      width: width * shown.width,
+      height: height * shown.height,
+    };
+  }
+
+  function tap(event: React.MouseEvent<HTMLImageElement>) {
+    if (!touch) return;
+    const shown = drawn(event.currentTarget);
+    const at = point(event.currentTarget, event.clientX, event.clientY);
+    if (
+      shown &&
+      at &&
+      onTypingField(page?.fields, at, { x: 10 / shown.width, y: 10 / shown.height })
+    ) {
+      control.current?.focus({ preventScroll: true });
+      setTaps((count) => count + 1);
+    } else control.current?.blur();
+  }
+
   function mouse(event: React.MouseEvent<HTMLImageElement>, kind: 'move' | 'down' | 'up') {
-    const at = point(event);
+    const at = point(event.currentTarget, event.clientX, event.clientY);
     const button = buttons[event.button];
     if (kind !== 'move' && !button) return event.preventDefault();
     if (!at) return;
     if (kind === 'down') {
-      screen.current?.focus();
+      if (touch) event.preventDefault();
+      else screen.current?.focus();
       pressed.current = { ...at, button };
     }
     if (kind === 'up') pressed.current = null;
@@ -378,6 +435,7 @@ export function BrowserHandoff({
     setLive(false);
     setShown(false);
     setFrame('');
+    setPage(undefined);
     void apiStream(
       `/api/browser-handoff/stream?turnId=${encodeURIComponent(turnId)}&view=${viewId}`,
       { signal: controller.signal },
@@ -405,12 +463,14 @@ export function BrowserHandoff({
             signal?.addEventListener('abort', abort, { once: true });
             setFrame(url);
           });
-          const acknowledged = await post<{ origin?: string }>(
+          const acknowledged = await post<{ origin?: string; page?: BrowserHandoffPage }>(
             '/api/browser-handoff/frame-ack',
             { turnId, view: viewId },
             signal,
           );
-          if (!signal?.aborted) setOrigin(acknowledged.origin);
+          if (signal?.aborted) return;
+          setOrigin(acknowledged.origin);
+          if (acknowledged.page) setPage(acknowledged.page);
         });
       },
     )
@@ -467,6 +527,21 @@ export function BrowserHandoff({
     return () => window.clearTimeout(timer);
   }, [closed, failures]);
 
+  const reported = page?.focus ?? null;
+  useEffect(() => {
+    if (reported) return setFocus(reported);
+    const timer = window.setTimeout(() => {
+      setFocus(null);
+      if (touch) control.current?.blur();
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [reported, taps]);
+
+  const typing = touch && control.current !== null && document.activeElement === control.current;
+  useLayoutEffect(() => {
+    if (typing) control.current?.focus({ preventScroll: true });
+  }, [focus?.id, focus?.kind, focus?.multiline, focus?.digits, focus?.masked]);
+
   useEffect(() => {
     const element = screen.current;
     if (!element || closed) return;
@@ -479,9 +554,35 @@ export function BrowserHandoff({
         deltaY: Math.round(event.deltaY * scale),
       });
     };
+    const touched = (event: TouchEvent) => {
+      const [first] = event.touches;
+      finger.current =
+        first && event.touches.length === 1 && event.target === picture.current
+          ? { x: first.clientX, y: first.clientY }
+          : null;
+    };
+    const dragged = (event: TouchEvent) => {
+      const from = finger.current;
+      const [now] = event.touches;
+      const shown = picture.current && drawn(picture.current);
+      if (!from || !now || event.touches.length !== 1 || !shown || !picture.current) return;
+      const deltaX = Math.round((from.x - now.clientX) / shown.scale);
+      const deltaY = Math.round((from.y - now.clientY) / shown.scale);
+      if (!deltaX && !deltaY) return;
+      finger.current = { x: from.x - deltaX * shown.scale, y: from.y - deltaY * shown.scale };
+      const at = point(picture.current, now.clientX, now.clientY);
+      if (at) queue({ type: 'mouse', event: 'move', ...at });
+      queue({ type: 'wheel', deltaX, deltaY });
+    };
     element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
-  }, [closed, live, expanded, loading, returning]);
+    element.addEventListener('touchstart', touched, { passive: true });
+    element.addEventListener('touchmove', dragged, { passive: true });
+    return () => {
+      element.removeEventListener('wheel', wheel);
+      element.removeEventListener('touchstart', touched);
+      element.removeEventListener('touchmove', dragged);
+    };
+  }, [closed, live, expanded, loading, returning, naturalSize]);
 
   useEffect(() => {
     if (!expanded || closed) return;
@@ -582,6 +683,7 @@ export function BrowserHandoff({
         {!unavailable && (
           <img
             key={attempt}
+            ref={picture}
             src={frame || undefined}
             alt="Nod's browser"
             draggable={false}
@@ -605,7 +707,18 @@ export function BrowserHandoff({
             onMouseDown={(event) => mouse(event, 'down')}
             onMouseUp={(event) => mouse(event, 'up')}
             onMouseLeave={release}
+            onClick={tap}
             onContextMenu={(event) => event.preventDefault()}
+          />
+        )}
+        {!touch && live && !busy && focus?.box && picked(focus) && (
+          <BrowserHandoffPicker
+            key={focus.id}
+            field={focus}
+            control={control}
+            queue={queue}
+            className="browser-handoff-over"
+            style={over(focus.box)}
           />
         )}
         {unavailable ? (
@@ -634,6 +747,9 @@ export function BrowserHandoff({
         <p className="browser-handoff-feedback" role="alert">
           {error}
         </p>
+      )}
+      {touch && live && !closed && (
+        <BrowserHandoffFieldBar field={focus} control={control} queue={queue} />
       )}
       <div className="browser-handoff-bar">
         <div className="browser-handoff-actions">

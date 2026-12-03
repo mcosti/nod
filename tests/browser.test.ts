@@ -6155,6 +6155,197 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
     assert.equal(result.exitCode, 0, result.stderr || result.stdout);
   });
 
+  test('a handoff on a touch screen types, picks and enters codes through a field that mirrors the page', async () => {
+    const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+      timeoutMs: 60_000,
+      input: String.raw`
+      import assert from 'node:assert/strict';
+      import { JSDOM } from 'jsdom';
+      const dom = new JSDOM('<!doctype html><div id="root"></div>', {
+        url: 'https://nod.fixture.invalid', pretendToBeVisual: true,
+      });
+      Object.assign(globalThis, {
+        window: dom.window, document: dom.window.document,
+        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+        getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+        requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+        cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+      });
+      for (const name of ['Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLButtonElement',
+        'HTMLImageElement', 'Event', 'KeyboardEvent', 'CustomEvent', 'MutationObserver', 'NodeFilter',
+        'DocumentFragment'])
+        globalThis[name] = dom.window[name];
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+      window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+      HTMLElement.prototype.scrollIntoView = () => {};
+      URL.createObjectURL = () => 'blob:synthetic-frame-' + Math.random();
+      URL.revokeObjectURL = () => {};
+      const received = [];
+      const pages = [];
+      let nextFrame;
+      globalThis.fetch = async (path, options) => {
+        if (path.startsWith('/api/browser-handoff/stream?'))
+          return new Response(new ReadableStream({ start(controller) {
+            nextFrame = () => controller.enqueue(new Uint8Array([0, 0, 0, 1, 0]));
+            nextFrame();
+            options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true });
+          } }));
+        if (path === '/api/browser-handoff/frame-ack') {
+          const page = pages.shift();
+          return Response.json({ ok: true, ...(page ? { page } : {}) });
+        }
+        assert.equal(path, '/api/browser-handoff');
+        received.push(...JSON.parse(options.body).inputs);
+        return Response.json({ ok: true });
+      };
+      const { createElement, act } = await import('react');
+      const { createRoot } = await import('react-dom/client');
+      const { BrowserHandoff } = await import('./src/web/components/browser-handoff.tsx');
+      const root = createRoot(document.querySelector('#root'));
+      const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+      let started = false;
+      const show = async (page) => {
+        pages.push(page);
+        if (started) await act(async () => nextFrame());
+        started = true;
+        await settle();
+        const frame = document.querySelector('.browser-handoff-screen img');
+        Object.defineProperty(frame, 'naturalWidth', { configurable: true, value: 100 });
+        Object.defineProperty(frame, 'naturalHeight', { configurable: true, value: 100 });
+        frame.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
+        await act(async () => frame.dispatchEvent(new Event('load')));
+        await settle();
+        return frame;
+      };
+      const tap = async (frame, clientX, clientY) => {
+        for (const type of ['mousedown', 'mouseup', 'click'])
+          await act(async () => frame.dispatchEvent(new dom.window.MouseEvent(type, {
+            button: 0, clientX, clientY, bubbles: true, cancelable: true,
+          })));
+      };
+      const write = async (field, value) => {
+        field.value = value;
+        await act(async () => field.dispatchEvent(new Event('input', { bubbles: true })));
+        await settle();
+      };
+      const password = { id: 'synthetic:1', kind: 'password', label: 'Password', host: 'accounts.example.test', value: '' };
+      const email = { id: 'synthetic:2', kind: 'email', label: 'Email', host: 'accounts.example.test', value: 'owner@example.test' };
+      const fields = [[0.4, 0.4, 0.2, 0.2]];
+      try {
+        await act(async () => root.render(createElement(BrowserHandoff, { turnId: 'synthetic-turn' })));
+        let frame = await show({ fields, focus: null });
+        let field = document.querySelector('.browser-handoff-field input');
+        await tap(frame, 5, 5);
+        assert.equal(document.activeElement === field, false);
+        await tap(frame, 50, 50);
+        assert.equal(document.activeElement === field, true);
+        frame = await show({ fields, focus: password });
+        field = document.querySelector('.browser-handoff-field input');
+        assert.equal(document.activeElement === field, true);
+        assert.equal(field.type, 'password');
+        assert.equal(field.value, '');
+        assert.match(document.querySelector('.browser-handoff-field').textContent, /accounts\.example\.test/);
+        received.length = 0;
+        await write(field, 'Syn');
+        await write(field, 'Synth');
+        await write(field, 'Synt');
+        await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+        await settle();
+        assert.deepEqual(received, [
+          { type: 'text', text: 'Syn' },
+          { type: 'text', text: 'th' },
+          { type: 'key', key: 'Backspace' },
+          { type: 'key', key: 'Enter' },
+        ]);
+        await tap(frame, 50, 50);
+        assert.equal(document.activeElement === field, true);
+        frame = await show({ fields, focus: { ...password, value: '' } });
+        assert.equal(document.querySelector('.browser-handoff-field input').value, 'Synt');
+        frame = await show({ fields, focus: email });
+        field = document.querySelector('.browser-handoff-field input');
+        assert.equal(document.activeElement === field, true);
+        assert.deepEqual([field.type, field.value], ['email', 'owner@example.test']);
+        received.length = 0;
+        await write(field, 'owner@example.test.invalid');
+        await write(field, 'owner@example.test.invalid2');
+        assert.deepEqual(received.filter(input => input.type !== 'mouse'), [
+          { type: 'key', key: 'Control+a' },
+          { type: 'text', text: 'owner@example.test.invalid' },
+          { type: 'text', text: '2' },
+        ]);
+        received.length = 0;
+        await act(async () => document.querySelector('.browser-handoff-field [aria-label="Next field"]').click());
+        await settle();
+        assert.deepEqual(received, [{ type: 'key', key: 'Tab' }]);
+        assert.equal(document.activeElement === field, true);
+        const size = { id: 'synthetic:3', kind: 'select', label: 'Size', host: 'accounts.example.test', value: 's',
+          box: [0.4, 0.4, 0.2, 0.2], options: [{ value: 's', label: 'Small' }, { value: 'm', label: 'Medium' }] };
+        await show({ fields, focus: size });
+        const list = document.querySelector('.browser-handoff-field select');
+        assert.deepEqual([list.value, list.options.length], ['s', 2]);
+        received.length = 0;
+        list.value = 'm';
+        await act(async () => list.dispatchEvent(new Event('change', { bubbles: true })));
+        await settle();
+        assert.deepEqual(received, [{ type: 'choose', value: 'm' }]);
+        await show({ fields, focus: { id: 'synthetic:4', kind: 'date', label: 'Day', host: 'accounts.example.test',
+          value: '2026-03-01', inputType: 'date', min: '2026-01-01', max: '2026-12-31' } });
+        const day = document.querySelector('.browser-handoff-field input');
+        assert.deepEqual([day.type, day.value, day.min, day.max], ['date', '2026-03-01', '2026-01-01', '2026-12-31']);
+        await show({ fields, focus: { id: 'synthetic:5', kind: 'code', label: '', host: 'accounts.example.test',
+          value: '', row: true, length: 6, digits: true, masked: true } });
+        const code = document.querySelector('.browser-handoff-field input');
+        assert.deepEqual(
+          [code.type, ...['inputmode', 'autocomplete', 'maxlength'].map(name => code.getAttribute(name))],
+          ['password', 'numeric', 'one-time-code', null],
+        );
+        assert.equal(document.querySelector('.browser-handoff-field button'), null);
+        received.length = 0;
+        await write(code, '42');
+        await write(code, '428-9137');
+        assert.equal(code.value, '428913');
+        assert.deepEqual(received, [{ type: 'code', text: '42' }, { type: 'code', text: '428913' }]);
+        code.focus();
+        await show({ fields, focus: null });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 800)); });
+        assert.equal(document.activeElement === document.body, true);
+        assert.equal(document.querySelector('.browser-handoff-field button'), null);
+        await tap(frame, 5, 5);
+        frame = await show({ fields, focus: null });
+        const drag = (type, clientY) => act(async () => frame.dispatchEvent(Object.assign(
+          new Event(type, { bubbles: true }), { touches: [{ clientX: 50, clientY }] },
+        )));
+        received.length = 0;
+        await drag('touchstart', 80);
+        await drag('touchmove', 50);
+        await settle();
+        assert.deepEqual(received, [
+          { type: 'mouse', event: 'move', x: 0.5, y: 0.5 },
+          { type: 'wheel', deltaX: 0, deltaY: 30 },
+        ]);
+        window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+        await act(async () => root.render(createElement(BrowserHandoff, { key: 'pointer', turnId: 'synthetic-turn' })));
+        started = false;
+        document.querySelector('.browser-handoff-screen').getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
+        await show({ fields, focus: email });
+        assert.equal(document.querySelector('.browser-handoff-field, .browser-handoff-over'), null);
+        await show({ fields, focus: size });
+        const over = document.querySelector('.browser-handoff-screen select.browser-handoff-over');
+        assert.deepEqual([over.style.left, over.style.top, over.style.width, over.style.height], ['40px', '40px', '20px', '20px']);
+        received.length = 0;
+        over.value = 'm';
+        await act(async () => over.dispatchEvent(new Event('change', { bubbles: true })));
+        await settle();
+        assert.deepEqual(received, [{ type: 'choose', value: 'm' }]);
+      } finally {
+        await act(async () => root.unmount());
+        dom.window.close();
+      }
+    `,
+    });
+    assert.equal(result.exitCode, 0, result.stderr || result.stdout);
+  });
+
   test('voice previews sample unsaved voices and cancel stale playback on selection and close', async () => {
     const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
       timeoutMs: 60_000,

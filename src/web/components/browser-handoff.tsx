@@ -63,10 +63,12 @@ export function BrowserHandoff({
   turnId,
   paused = false,
   onKeep,
+  onMoved,
 }: {
   turnId: string;
   paused?: boolean;
   onKeep?(keep: boolean): void;
+  onMoved?(): void;
 }) {
   const screen = useRef<HTMLDivElement>(null);
   const picture = useRef<HTMLImageElement>(null);
@@ -477,6 +479,11 @@ export function BrowserHandoff({
       .catch((reason) => {
         if (controller.signal.aborted) return;
         setLive(false);
+        if (reason instanceof ApiError && reason.code === 'handoff_moved') {
+          stopInput();
+          onMoved?.();
+          return;
+        }
         if (
           activeSignal?.aborted ||
           (reason instanceof DOMException && reason.name === 'AbortError') ||

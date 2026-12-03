@@ -68,6 +68,7 @@ import {
 import { ownerBrowserCommand, stagedLoginBrowser } from './login-fixture.ts';
 import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 import { accessCookie, accessKey } from '../src/server/access.ts';
+import { createHandoffLinks } from '../src/server/handoff-link.ts';
 import { withFailureLog } from '../src/ports/failure-log.ts';
 
 // Shared helpers
@@ -120,7 +121,25 @@ test(
     let typedLogin: TypedLogin | undefined;
     const typedLoginReads: Array<[string, number]> = [];
     const savedLogins: unknown[] = [];
+    for (const refused of [
+      { desktop: false, port },
+      { origin: 'http://localhost:4310', desktop: false, port },
+      { origin: 'https://localhost', desktop: false, port },
+      { origin: 'https://nod.example.test', desktop: true, port },
+    ])
+      assert.equal(createHandoffLinks(refused), undefined);
+    const handoffLinks = createHandoffLinks({
+      origin: 'https://nod.example.test',
+      desktop: false,
+      port,
+    })!;
+    const linkKey = (turn: string) => {
+      const link = handoffLinks.mint(turn);
+      assert.match(link, /^https:\/\/nod\.example\.test\/handoff\/[A-Za-z0-9_-]{43}$/);
+      return link.slice(-43);
+    };
     const app = await createApp({
+      handoffLinks,
       saveLogin: async (login) => {
         savedLogins.push(login);
       },
@@ -442,6 +461,99 @@ test(
         await reconnectViewClosed.promise;
         onView = undefined;
       }
+      const guest = (cookie?: string) => ({ host: headers.host, ...(cookie ? { cookie } : {}) });
+      const linkPost = (url: string, payload: object, cookie?: string) =>
+        app.inject({ method: 'POST', url, payload, headers: guest(cookie) });
+      const claim = async (key: string) => {
+        const response = await linkPost('/api/handoff-link/claim', { key });
+        return { response, cookie: String(response.headers['set-cookie']).split(';')[0] };
+      };
+      const guestHandoff = async (cookie: string, turn = nextTurnId) => {
+        const controller = new AbortController();
+        const stream = await app.inject({
+          url: `/api/browser-handoff/stream?turnId=${turn}`,
+          headers: guest(cookie),
+          payloadAsStream: true,
+          signal: controller.signal,
+        });
+        controller.abort();
+        return [
+          stream.statusCode,
+          (await linkPost('/api/browser-handoff', { turnId: turn, inputs: [click] }, cookie))
+            .statusCode,
+          (
+            await linkPost(
+              '/api/browser-handoff/navigate',
+              { turnId: turn, action: 'back' },
+              cookie,
+            )
+          ).statusCode,
+        ];
+      };
+      const controlled = controls.length;
+      const secret = linkKey(nextTurnId);
+      const navigation = {
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+      };
+      const opened = await app.inject({
+        url: `/handoff/${secret}`,
+        headers: { ...guest(), ...navigation },
+      });
+      assert.equal(opened.statusCode, 404);
+      assert.equal(opened.headers['set-cookie'], undefined);
+      assert.equal(opened.headers['referrer-policy'], 'no-referrer');
+      assert.equal(
+        (await app.inject({ url: '/handoff/short', headers: { ...guest(), ...navigation } }))
+          .statusCode,
+        403,
+      );
+      assert.equal(
+        (await linkPost('/api/browser-handoff', { turnId: nextTurnId, inputs: [click] }))
+          .statusCode,
+        401,
+      );
+      const unknown = await claim('x'.repeat(43));
+      assert.equal(unknown.response.statusCode, 404);
+      const first = await claim(secret);
+      assert.equal(first.response.statusCode, 200);
+      assert.deepEqual(first.response.json(), { turnId: nextTurnId });
+      assert.match(
+        String(first.response.headers['set-cookie']),
+        /; Path=\/api\/browser-handoff; HttpOnly; SameSite=Strict; Secure$/,
+      );
+      assert.deepEqual(await guestHandoff(first.cookie), [200, 200, 200]);
+      assert.deepEqual(await guestHandoff(first.cookie, turnId), [404, 404, 404]);
+      for (const [method, url] of [
+        ['GET', '/api/browser'],
+        ['GET', '/api/browser/screen'],
+        ['GET', '/api/state'],
+        ['POST', '/api/browser-handoff/save-login'],
+        ['POST', '/api/messages'],
+      ] as const)
+        assert.equal(
+          (
+            await app.inject({
+              method,
+              url,
+              headers: guest(first.cookie),
+              ...(method === 'POST' ? { payload: { turnId: nextTurnId } } : {}),
+            })
+          ).statusCode,
+          401,
+        );
+      const second = await claim(secret);
+      const moved = await linkPost(
+        '/api/browser-handoff',
+        { turnId: nextTurnId, inputs: [click] },
+        first.cookie,
+      );
+      assert.equal(moved.statusCode, 409);
+      assert.equal(moved.json().code, 'handoff_moved');
+      assert.deepEqual(await guestHandoff(first.cookie), [409, 409, 409]);
+      assert.deepEqual(await guestHandoff(second.cookie), [200, 200, 200]);
+      controls.length = controlled;
       const copyStarted = deferred();
       const copyRelease = deferred();
       onCopy = async () => {
@@ -641,6 +753,60 @@ test(
       );
       assert.deepEqual(await handoff(), [423, 423, 423]);
       assert.equal(controls.length, 6);
+      const ended = await claim(secret);
+      assert.equal(ended.response.statusCode, 404);
+      assert.deepEqual(ended.response.json(), unknown.response.json());
+      assert.equal(
+        (
+          await linkPost(
+            '/api/browser-handoff',
+            { turnId: nextTurnId, inputs: [click] },
+            second.cookie,
+          )
+        ).statusCode,
+        401,
+      );
+      const backgroundHandoff = async () => {
+        const id = randomUUID();
+        await db.pool.query(
+          "INSERT INTO turns(id,owner_id,thread_id,source,prompt,status,background,waiting_reason,handoff_browser_id,finished_at) VALUES($1,$2,$3,'event','Background handoff','waiting',true,'question',$1::uuid::text,now())",
+          [id, ownerId, next.id],
+        );
+        return id;
+      };
+      const guestTurn = await backgroundHandoff();
+      const guestKey = linkKey(guestTurn);
+      const holder = await claim(guestKey);
+      const guestDone = await linkPost(
+        '/api/browser-handoff/done',
+        { turnId: guestTurn },
+        holder.cookie,
+      );
+      assert.deepEqual(guestDone.json(), { ok: true });
+      assert.equal(
+        (await linkPost('/api/browser-handoff/save-login', { turnId: guestTurn }, holder.cookie))
+          .statusCode,
+        401,
+      );
+      assert.equal((await claim(guestKey)).response.statusCode, 404);
+      const declinedTurn = await backgroundHandoff();
+      const declinedKey = linkKey(declinedTurn);
+      const declined = await linkPost('/api/handoff-link/decline', { key: declinedKey });
+      assert.deepEqual(declined.json(), { ok: true });
+      assert.equal((await claim(declinedKey)).response.statusCode, 404);
+      assert.equal(
+        (await post('/api/browser-handoff', { turnId: declinedTurn, inputs: [click] })).statusCode,
+        423,
+      );
+      const resume = await db.pool.query<{ prompt: string }>(
+        "SELECT prompt FROM turns WHERE parent_turn_id=$1 AND source='resume'",
+        [declinedTurn],
+      );
+      assert.match(resume.rows[0]!.prompt, /cannot take over/);
+      assert.equal(
+        (await linkPost('/api/handoff-link/decline', { key: declinedKey })).statusCode,
+        404,
+      );
     } finally {
       await app.close();
       await stopThreadWorkers();
@@ -10661,6 +10827,99 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       } finally {
         clearGuard();
         unsubscribe();
+        dom.window.close();
+      }
+    `,
+    });
+    assert.equal(result.exitCode, 0, result.stderr || result.stdout);
+  });
+
+  test('a handoff link is claimed by the page, moves to the newest device and can be declined', async () => {
+    const result = await runProcess(process.execPath, ['--import', 'tsx', '--input-type=module'], {
+      timeoutMs: 60_000,
+      input: String.raw`
+      import assert from 'node:assert/strict';
+      import { JSDOM } from 'jsdom';
+      const dom = new JSDOM('<!doctype html><div id="root"></div>', {
+        url: 'https://nod.fixture.invalid', pretendToBeVisual: true,
+      });
+      Object.assign(globalThis, {
+        window: dom.window, document: dom.window.document,
+        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+        getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+        requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+        cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+      });
+      for (const name of ['Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLButtonElement',
+        'Event', 'KeyboardEvent', 'CustomEvent', 'MutationObserver', 'NodeFilter', 'DocumentFragment'])
+        globalThis[name] = dom.window[name];
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
+      window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+      HTMLElement.prototype.scrollIntoView = () => {};
+      URL.createObjectURL = () => 'blob:synthetic-browser-frame';
+      URL.revokeObjectURL = () => {};
+      const key = 'k'.repeat(43);
+      const calls = [];
+      let moved = false;
+      let ended = false;
+      globalThis.fetch = async (path, options) => {
+        if (path.startsWith('/api/browser-handoff/stream?'))
+          return new Response(new ReadableStream({ start(controller) {
+            controller.enqueue(new Uint8Array([0, 0, 0, 1, 0]));
+            options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true });
+          } }));
+        if (path === '/api/browser-handoff/frame-ack')
+          return moved
+            ? Response.json({ code: 'handoff_moved', error: 'Synthetic move' }, { status: 409 })
+            : Response.json({ ok: true });
+        const body = JSON.parse(options.body);
+        if (body.inputs?.every(input => input.type === 'layout')) return Response.json({ ok: true });
+        calls.push([path, body]);
+        if (ended) return Response.json({ error: 'Synthetic end' }, { status: 404 });
+        return Response.json(path.endsWith('/claim') ? { turnId: 'synthetic-turn' } : { ok: true });
+      };
+      const { createElement, act } = await import('react');
+      const { createRoot } = await import('react-dom/client');
+      const { HandoffLink } = await import('./src/web/pages/handoff-link.tsx');
+      const root = createRoot(document.querySelector('#root'));
+      const button = (label) =>
+        [...document.querySelectorAll('button')].find(({ textContent }) => textContent === label);
+      const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      const show = async () => {
+        const frame = document.querySelector('.browser-handoff-screen img');
+        await act(async () => frame.dispatchEvent(new Event('load')));
+        await settle();
+      };
+      try {
+        await act(async () => root.render(createElement(HandoffLink, { secret: key })));
+        await settle();
+        assert.deepEqual(calls, [['/api/handoff-link/claim', { key }]]);
+        await show();
+        assert.equal(document.querySelector('.browser-handoff-screen').getAttribute('aria-disabled'), 'false');
+        moved = true;
+        await act(async () => root.render(createElement(HandoffLink, { key: 'again', secret: key })));
+        await settle();
+        await show();
+        assert.equal(document.querySelector('.browser-handoff'), null);
+        assert.equal(calls.length, 2);
+        moved = false;
+        await act(async () => button('Use it here').click());
+        await settle();
+        assert.deepEqual(calls.at(-1), ['/api/handoff-link/claim', { key }]);
+        assert.equal(calls.length, 3);
+        await show();
+        assert.ok(document.querySelector('.browser-handoff'));
+        await act(async () => button('I can’t do this here').click());
+        await settle();
+        assert.deepEqual(calls.at(-1), ['/api/handoff-link/decline', { key }]);
+        assert.equal(document.querySelector('.browser-handoff'), null);
+        ended = true;
+        await act(async () => root.render(createElement(HandoffLink, { key: 'ended', secret: key })));
+        await settle();
+        assert.equal(document.querySelector('.browser-handoff'), null);
+        assert.equal(document.querySelectorAll('button').length, 0);
+      } finally {
+        await act(async () => root.unmount());
         dom.window.close();
       }
     `,

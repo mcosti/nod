@@ -20,6 +20,7 @@ import { availableParallelism, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import test, { describe } from 'node:test';
 import type { Static } from '@sinclair/typebox';
 import pg from 'pg';
@@ -3055,6 +3056,178 @@ describe('native browser controls', { concurrency: 3 }, () => {
         }
       } finally {
         inspector?.close();
+        await computer.dispose();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    'a native handoff reports fields across origins, picks from lists and fills rows of code boxes',
+    { skip: process.env.NOD_TEST_NATIVE_DOWNLOAD !== 'true', timeout: 240_000 },
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'nod-fields-native-'));
+      const pages = fileURLToPath(new URL('./fixtures/handoff', import.meta.url));
+      const server = createHttpServer(async (request, response) => {
+        const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+        const kind = path.endsWith('.css') ? 'css' : path.endsWith('.js') ? 'javascript' : 'html';
+        response.setHeader('content-type', `text/${kind}`);
+        response.end(
+          path === '/framed'
+            ? `<body style="margin:0"><iframe src="http://127.0.0.1:${port}/fields/" style="margin:40px 0 0 60px;width:900px;height:800px;border:4px solid"></iframe>`
+            : await readFile(join(pages, path.endsWith('/') ? `${path}index.html` : path)).catch(
+                () => '',
+              ),
+        );
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const { port } = address;
+      let socketPath = '';
+      const computer = createAgentBrowserComputer({
+        dataRoot: directory,
+        browserExecutable: process.env.NOD_TEST_BROWSER_EXECUTABLE,
+        privateNetwork: true,
+        headless: true,
+        viewport: { width: 1280, height: 720 },
+        daemonCommand: async (path, command, signal, timeoutMs) => {
+          socketPath = path;
+          return existingDaemonCommand(path, command, signal, timeoutMs);
+        },
+      });
+      const controller = new AbortController();
+      let page: BrowserHandoffPage | undefined;
+      let viewing: Promise<void> | undefined;
+      const settled = async <Value>(
+        read: () => Value | false | null | undefined | '' | Promise<Value>,
+        attempts = 160,
+      ) => {
+        for (let attempt = 0; attempt < attempts; attempt++) {
+          const value = await read();
+          if (value) return value;
+          await delay(50);
+        }
+        throw new Error(`The handoff page did not settle: ${JSON.stringify(page)}`);
+      };
+      const visit = async (path: string, fields: number) => {
+        await computer.act('fields', { action: 'open', url: `http://localhost:${port}${path}` });
+        viewing ??= (async () => {
+          for await (const frame of computer.view!('fields', controller.signal)) page = frame.page;
+        })();
+        await settled(() => !page?.focus && page?.fields.length === fields);
+      };
+      const focusOn = async (
+        index: number,
+        wanted: (field: NonNullable<BrowserHandoffPage['focus']>) => boolean,
+      ) => {
+        for (let attempt = 0; ; attempt++) {
+          const [left, top, width, height] = page!.fields[index]!;
+          const at = { x: left + width / 2, y: top + height / 2 };
+          for (const event of ['move', 'down', 'up'] as const)
+            await computer.control!('fields', { type: 'mouse', event, ...at });
+          const field = await settled(
+            () => page?.focus && wanted(page.focus) && page.focus,
+            20,
+          ).catch((error) => {
+            if (attempt === 4) throw error;
+          });
+          if (field) return field;
+        }
+      };
+      const shows = (value: string) =>
+        settled(
+          async () =>
+            (
+              await existingDaemonCommand(socketPath, {
+                action: 'evaluate',
+                script: `(() => { const inner = document.querySelector('iframe')?.contentDocument ?? document; const code = inner.getElementById('code'); return code?.value ?? (code?.textContent || document.querySelector('code-boxes')?.read() || [...inner.querySelectorAll('input.box')].map((box) => box.value).join('')); })()`,
+              })
+            ).result === value,
+        );
+      try {
+        await visit('/framed', 8);
+        const email = await focusOn(0, (field) => field.kind === 'email');
+        assert.equal(email.host, `127.0.0.1:${port}`);
+        assert.equal(email.label, 'Email');
+        assert.ok(email.box && email.box[0] > 60 / 1280 && email.box[1] > 40 / 720);
+        await computer.control!('fields', { type: 'text', text: 'ada@example.test' });
+        await settled(() => page?.focus?.value === 'ada@example.test');
+        await focusOn(1, (field) => field.kind === 'password');
+        await computer.control!('fields', { type: 'text', text: 'synthetic-passphrase' });
+        const list = await focusOn(4, (field) => field.kind === 'select');
+        assert.equal(list.label, 'Size');
+        assert.equal(JSON.stringify(page).includes('synthetic-passphrase'), false);
+        assert.deepEqual(
+          list.options?.map((option) => option.label),
+          ['Choose a size', 'Small', 'Medium', 'Large', 'Extra large'],
+        );
+        await computer.control!('fields', { type: 'choose', value: 'l' });
+        await settled(() => page?.focus?.value === 'l');
+        await assert.rejects(
+          computer.control!('fields', { type: 'choose', value: 'xl' }),
+          /no longer selected/,
+        );
+        await computer.control!('fields', { type: 'key', key: 'Tab' });
+        const day = await settled(() => page?.focus?.kind === 'date' && page.focus);
+        assert.deepEqual([day.inputType, day.min, day.max], ['date', '2030-01-01', '2030-12-31']);
+        await computer.control!('fields', { type: 'choose', value: '2030-06-01' });
+        await settled(() => page?.focus?.value === '2030-06-01');
+
+        for (const name of [
+          'advance',
+          'autosubmit',
+          'beforeinput',
+          'delayed',
+          'groups',
+          'keycode',
+          'letters',
+          'masked',
+          'rtl',
+          'shadow',
+          'spasubmit',
+          'frame',
+        ]) {
+          await visit(`/code/${name}/`, 6);
+          const row = await focusOn(0, (field) => !!field.row);
+          assert.deepEqual(
+            [row.kind, row.length, row.value, row.masked],
+            ['code', 6, '', name === 'masked' ? true : undefined],
+            name,
+          );
+          const code = name === 'letters' ? 'a4b9c1' : '428913';
+          if (name === 'advance') {
+            await computer.control!('fields', { type: 'code', text: '4289' });
+            await computer.control!('fields', { type: 'code', text: '77' });
+          }
+          await computer.control!('fields', { type: 'code', text: code });
+          await shows(code.toUpperCase());
+        }
+
+        for (const [name, fields, value] of [
+          ['single', 1, '428913'],
+          ['formatted', 1, '428 913'],
+          ['controlled', 1, '428913'],
+          ['prefix', 1, 'G-428913'],
+          ['overlay', 1, '428913'],
+          ['nomax', 6, '428913'],
+        ] as const) {
+          await visit(`/code/${name}/`, fields);
+          assert.equal((await focusOn(0, () => true)).row, undefined, name);
+          await computer.control!('fields', { type: 'text', text: '428913' });
+          await shows(value);
+        }
+        await visit('/code/notcode/', 21);
+        for (const [index, label] of [
+          [9, 'Adults'],
+          [13, 'Monday'],
+          [18, 'Check 1'],
+        ] as const)
+          assert.equal((await focusOn(index, (field) => field.label === label)).row, undefined);
+      } finally {
+        controller.abort();
+        await viewing?.catch(() => {});
         await computer.dispose();
         await new Promise<void>((resolve) => server.close(() => resolve()));
         await rm(directory, { recursive: true, force: true });

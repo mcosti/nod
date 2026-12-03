@@ -1369,7 +1369,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
     if (!body.success)
       return reply
         .code(400)
-        .send({ error: 'Send pointer, wheel, key, text, copy or choose input.' });
+        .send({ error: 'Send pointer, wheel, key, text, copy, choose or code input.' });
     const control = dependencies.computer?.control;
     if (!control) return reply.code(404).send({ error: 'The browser is unavailable.' });
     const browserId = await handoffBrowser(body.data.turnId);

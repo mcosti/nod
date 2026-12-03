@@ -2301,6 +2301,46 @@ export function createAgentBrowserComputer(options: {
         return;
       }
       const socket = await daemonSocket(state, signal);
+      if (input.type === 'code') {
+        const devtools = await inspector(state, signal);
+        try {
+          const have = await devtools.row();
+          if (!have) return;
+          const code = [...input.text].slice(0, have.length);
+          const same = (value: string | undefined, index: number) =>
+            value?.toLowerCase() === code[index]?.toLowerCase();
+          let keep = 0;
+          while (keep < code.length && same(have[keep], keep)) keep++;
+          for (let index = have.length - 1; index >= keep; index--) {
+            if (!have[index]) continue;
+            for (const key of ['Backspace', 'Delete']) {
+              if (!(await devtools.row(index))?.[0]) break;
+              await requestDaemon(socket, { action: 'press', key }, signal);
+            }
+          }
+          const enter = async (index: number) => {
+            if (!(await devtools.row(index))) return false;
+            await requestDaemon(
+              socket,
+              { action: 'keyboard', subaction: 'type', text: code[index] },
+              signal,
+            );
+            await delay(30, undefined, { signal });
+            return true;
+          };
+          for (let index = keep; index < code.length; index++) if (!(await enter(index))) return;
+          const now = await devtools.row();
+          const missed = [...code.keys()].filter((index) => !same(now?.[index], index));
+          if (!now || missed.length === code.length || !missed.some((index) => now[index] === ''))
+            return;
+          await delay(200, undefined, { signal });
+          for (const index of missed) if (!(await enter(index))) return;
+        } finally {
+          devtools.close();
+          for (const moved of state.views ?? []) moved();
+        }
+        return;
+      }
       if (input.type === 'mouse') {
         const [width, height] = (state.pageSize ??= z
           .tuple([z.number().positive(), z.number().positive()])

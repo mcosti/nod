@@ -2289,6 +2289,17 @@ export function createAgentBrowserComputer(options: {
           devtools.close();
         }
       }
+      if (input.type === 'choose') {
+        const devtools = await inspector(state, signal);
+        try {
+          if (!(await devtools.pick(input.value)))
+            throw new Error('The field is no longer selected.');
+        } finally {
+          devtools.close();
+        }
+        for (const moved of state.views ?? []) moved();
+        return;
+      }
       const socket = await daemonSocket(state, signal);
       if (input.type === 'mouse') {
         const [width, height] = (state.pageSize ??= z

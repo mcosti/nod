@@ -27,6 +27,7 @@ export const browserHandoffInput = z.discriminatedUnion('type', [
       key: z.string().regex(/^[A-Za-z0-9+]+$/),
     })
     .strict(),
+  z.object({ type: z.literal('choose'), value: z.string().max(200) }).strict(),
 ]);
 
 export const browserHandoffInputs = z.array(browserHandoffInput).min(1);

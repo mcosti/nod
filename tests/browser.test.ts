@@ -2427,6 +2427,67 @@ test('the focused field a handoff reports never carries a password, a saved valu
   }
 });
 
+test('a list or date choice from the handoff reaches only the field that still has the focus', async () => {
+  const dom = new JSDOM(
+    `<select id="size"><option value="s">Small</option><option value="m">Medium</option><option value="l" disabled>Large</option></select>
+     <input id="day" type="date" min="2026-01-01" max="2026-12-31" value="2026-03-01">
+     <input id="name" value="Synthetic owner">`,
+    { url: 'https://shop.example.test/order' },
+  );
+  const { document } = dom.window;
+  const changed: string[] = [];
+  document.addEventListener('change', (event) => {
+    const field = event.target as HTMLInputElement;
+    changed.push(`${field.id}=${field.value}`);
+  });
+  const isolated: Record<string, unknown> = {};
+  const inspector = await fakeDevtools({
+    document: 'loader-synthetic',
+    frames: [{ id: 'main', session: 'page', origin: 'https://shop.example.test' }],
+    frameOf: {},
+    values: new Map(),
+    evaluate: (expression) =>
+      new Function('document', 'globalThis', `return ${expression}`)(document, isolated),
+  });
+  const devtools = await openDevtools(inspector.url, 'fixture-target');
+  const focus = async (id: string) => {
+    document.querySelector<HTMLElement>(`#${id}`)!.focus();
+    return (await devtools.typing([]))?.focus;
+  };
+  try {
+    assert.deepEqual(
+      [(await focus('size'))?.kind, (await focus('size'))?.options],
+      [
+        'select',
+        [
+          { value: 's', label: 'Small' },
+          { value: 'm', label: 'Medium' },
+          { value: 'l', label: 'Large', disabled: true },
+        ],
+      ],
+    );
+    assert.equal(await devtools.pick('l'), false);
+    assert.equal(await devtools.pick('absent'), false);
+    assert.equal(await devtools.pick('m'), true);
+    const day = await focus('day');
+    assert.deepEqual(
+      [day?.kind, day?.inputType, day?.min, day?.max, day?.value],
+      ['date', 'date', '2026-01-01', '2026-12-31', '2026-03-01'],
+    );
+    assert.equal(await devtools.pick('2026-06-15'), true);
+    document.querySelector<HTMLElement>('#size')!.focus();
+    assert.equal(await devtools.pick('s'), false);
+    await focus('name');
+    assert.equal(await devtools.pick('Synthetic other'), false);
+    assert.deepEqual(changed, ['size=m', 'day=2026-06-15']);
+    assert.equal(document.querySelector<HTMLInputElement>('#name')!.value, 'Synthetic owner');
+  } finally {
+    devtools.close();
+    await inspector.close();
+    dom.window.close();
+  }
+});
+
 describe('native browser controls', { concurrency: 3 }, () => {
   test(
     'a private sign-in works in a session whose window is behind another session window',

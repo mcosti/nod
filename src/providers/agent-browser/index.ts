@@ -23,7 +23,7 @@ import type {
 import { BrowserActionError } from '../../ports/computer.ts';
 import { fileBytes } from '../../shared/files.ts';
 import { isEnterKey } from '../../shared/browser-keys.ts';
-import type { BrowserHandoffInput } from '../../shared/browser-handoff.ts';
+import type { BrowserHandoffInput, BrowserHandoffPage } from '../../shared/browser-handoff.ts';
 import { threadIdentity } from '../../ports/thread-identity.ts';
 import { runProcess, serviceEnvironment } from '../process.ts';
 import { createBrowserProxy, browserUrl } from './network.ts';
@@ -61,6 +61,8 @@ interface BrowserState {
   typed?: { value: string; origin: string; field: number; fresh: boolean; at: number };
   accounts?: { value: string; origin: string; at: number }[];
   pageSize?: [number, number];
+  moved?: number;
+  views?: Set<() => void>;
   privateDocument?: string;
   sealedDocument?: string;
   checkoutAmounts?: { document: string; amounts: Map<string, number> };
@@ -2318,6 +2320,8 @@ export function createAgentBrowserComputer(options: {
         );
       if (input.type === 'key')
         await requestDaemon(socket, { action: 'press', key: input.key }, signal);
+      if (input.type !== 'mouse' || input.event === 'up')
+        for (const moved of state.views ?? []) moved();
       if (input.type !== 'text' && input.type !== 'key') return;
       const read = z
         .tuple([z.string(), z.string(), z.number().nullable()])
@@ -2361,6 +2365,18 @@ export function createAgentBrowserComputer(options: {
     return { origin: typed.origin, username: account?.value ?? '', password: typed.value };
   }
 
+  async function typing(state: BrowserState, signal: AbortSignal) {
+    return serialize(state, async () => {
+      if (state.injecting || (await privateDocumentOpen(state, signal))) return undefined;
+      const devtools = await inspector(state, signal);
+      try {
+        return await devtools.typing([...state.secrets]);
+      } finally {
+        devtools.close();
+      }
+    }).catch(() => undefined);
+  }
+
   async function* view(id: string, signal: AbortSignal): AsyncGenerator<BrowserViewFrame> {
     const state = await liveBrowser(id, signal);
     if (!state?.started) throw new Error('Open a page in this task browser first.');
@@ -2371,12 +2387,19 @@ export function createAgentBrowserComputer(options: {
       );
     const socket = new WebSocket(`ws://127.0.0.1:${port}/?pacing=ack&maxFps=30`);
     let latest: z.infer<typeof streamFrame> | undefined;
+    let image: Buffer | undefined;
     let origin: string | undefined;
+    let page: BrowserHandoffPage | undefined;
+    let sent = '';
     let checked = 0;
     let open = true;
     let wake = () => {};
     const stop = () => {
       open = false;
+      wake();
+    };
+    const moved = () => {
+      state.moved = Date.now();
       wake();
     };
     socket.addEventListener('message', (event) => {
@@ -2393,29 +2416,51 @@ export function createAgentBrowserComputer(options: {
     socket.addEventListener('close', stop);
     socket.addEventListener('error', stop);
     signal.addEventListener('abort', stop, { once: true });
+    (state.views ??= new Set()).add(moved);
     try {
       while (open) {
         const frame = latest;
         latest = undefined;
-        if (!frame) {
-          await new Promise<void>((resolve) => (wake = resolve));
+        const settling = Date.now() - (state.moved ?? 0) < 1000;
+        const due = Date.now() - checked >= (settling ? 100 : 500);
+        if (!frame && !(image && settling && due)) {
+          await new Promise<void>((resolve) => {
+            const timer = settling ? setTimeout(resolve, 150) : undefined;
+            wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
           continue;
         }
-        state.pageSize = [
-          frame.metadata.deviceWidth / frame.metadata.pageScaleFactor,
-          frame.metadata.deviceHeight / frame.metadata.pageScaleFactor,
-        ];
-        if (Date.now() - checked > 500) {
+        if (frame) {
+          image = Buffer.from(frame.data, 'base64');
+          state.pageSize = [
+            frame.metadata.deviceWidth / frame.metadata.pageScaleFactor,
+            frame.metadata.deviceHeight / frame.metadata.pageScaleFactor,
+          ];
+        }
+        if (due) {
           checked = Date.now();
           origin = pageOrigin(await currentUrl(state, signal).catch(() => undefined));
+          page = (await typing(state, signal)) ?? page;
         }
         if (!open) break;
-        if (!state.injecting && !(await privateDocumentOpen(state, signal)))
-          yield { image: Buffer.from(frame.data, 'base64'), ...(origin ? { origin } : {}) };
-        if (socket.readyState === WebSocket.OPEN)
+        const showing = JSON.stringify(page);
+        if (
+          image &&
+          (frame || showing !== sent) &&
+          !state.injecting &&
+          !(await privateDocumentOpen(state, signal))
+        ) {
+          sent = showing;
+          yield { image, ...(origin ? { origin } : {}), ...(page ? { page } : {}) };
+        }
+        if (frame && socket.readyState === WebSocket.OPEN)
           socket.send(JSON.stringify({ type: 'ack', seq: frame.seq }));
       }
     } finally {
+      state.views?.delete(moved);
       signal.removeEventListener('abort', stop);
       socket.close();
     }

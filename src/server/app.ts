@@ -60,7 +60,7 @@ import { logFailure, withFailureLog, type FailureLogSink } from './failure-log.t
 import { fileBytes } from '../shared/files.ts';
 import { BrowserActionError, type BrowserViewFrame, type Computer } from '../ports/computer.ts';
 import { browserErrorMessage } from '../shared/browser-errors.ts';
-import { browserHandoffInputs } from '../shared/browser-handoff.ts';
+import { browserHandoffInputs, type BrowserHandoffPage } from '../shared/browser-handoff.ts';
 import type {
   Activity,
   ApprovalState,
@@ -413,7 +413,13 @@ export async function createApp(dependencies: AppDependencies = {}) {
   });
   const browserFrameAcks = new Map<
     string,
-    { turnId: string; browserId: string; origin?: string; acknowledge(): void }
+    {
+      turnId: string;
+      browserId: string;
+      origin?: string;
+      page?: BrowserHandoffPage;
+      acknowledge(): void;
+    }
   >();
   if (dependencies.failureLog)
     app.addHook('onRequest', (_request, _reply, done) =>
@@ -1227,6 +1233,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
     let frames = open();
     let closed = false;
     let timedOut = false;
+    let shown = '';
     const check = setInterval(
       () =>
         void handoffBrowser(turnId).then(
@@ -1285,6 +1292,9 @@ export async function createApp(dependencies: AppDependencies = {}) {
         length.writeUInt32BE(next.value.image.length);
         let acknowledge: Promise<void> | undefined;
         if (viewId) {
+          const showing = next.value.page ? JSON.stringify(next.value.page) : shown;
+          const page = showing === shown ? undefined : next.value.page;
+          shown = showing;
           acknowledge = new Promise<void>((resolve) => {
             const finish = () => {
               if (browserFrameAcks.get(viewId)?.acknowledge === finish)
@@ -1296,6 +1306,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
               turnId,
               browserId,
               origin: next.value.origin,
+              page,
               acknowledge: finish,
             });
             controller.signal.addEventListener('abort', finish, { once: true });
@@ -1344,7 +1355,11 @@ export async function createApp(dependencies: AppDependencies = {}) {
     if ((await handoffBrowser(turnId)) !== pending.browserId)
       return reply.code(423).send({ error: handoffClosed });
     pending.acknowledge();
-    return { ok: true, ...(pending.origin ? { origin: pending.origin } : {}) };
+    return {
+      ok: true,
+      ...(pending.origin ? { origin: pending.origin } : {}),
+      ...(pending.page ? { page: pending.page } : {}),
+    };
   });
   app.post('/api/browser-handoff', async (request, reply) => {
     const body = z

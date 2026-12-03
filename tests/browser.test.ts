@@ -45,6 +45,7 @@ import {
 } from '../src/providers/agent-browser/screens.ts';
 import { RuntimeTimeLimitError, runProcess } from '../src/providers/process.ts';
 import { containerBrowserOptions } from '../src/providers/container-browser/config.ts';
+import { JSDOM } from 'jsdom';
 import { openDevtools } from '../src/providers/agent-browser/devtools.ts';
 import { createBridgeComputer } from '../src/providers/container-browser/client.ts';
 import { browserNamespace } from '../src/providers/container-browser/index.ts';
@@ -54,6 +55,7 @@ import {
   type BrowserResponse,
 } from '../src/providers/container-browser/protocol.ts';
 import { startContainerBrowserWorker } from '../src/providers/container-browser/worker.ts';
+import type { BrowserHandoffPage } from '../src/shared/browser-handoff.ts';
 import { createAgentRuntime } from '../src/runtime/index.ts';
 import { toolDefinitions } from '../src/runtime/tools.ts';
 import {
@@ -306,12 +308,27 @@ test(
         [next.id, { type: 'copy' }],
       ]);
       const viewId = `fixture-${randomUUID()}`;
+      const handoffPage: BrowserHandoffPage = {
+        fields: [[0.1, 0.2, 0.3, 0.05]],
+        focus: {
+          id: 'synthetic:1',
+          kind: 'password',
+          label: 'Password',
+          host: 'accounts.example.test',
+          value: '',
+        },
+      };
       let yieldedSecondFrame = false;
       onView = async function* (signal) {
         try {
-          yield { image: Buffer.from('first-frame'), origin: 'https://accounts.example.test' };
+          yield {
+            image: Buffer.from('first-frame'),
+            origin: 'https://accounts.example.test',
+            page: handoffPage,
+          };
           yieldedSecondFrame = true;
-          yield { image: Buffer.from('second-frame') };
+          yield { image: Buffer.from('second-frame'), page: handoffPage };
+          yield { image: Buffer.from('third-frame'), page: { ...handoffPage, focus: null } };
           await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
         } finally {
           oldViewClosed.resolve();
@@ -350,9 +367,18 @@ test(
         assert.deepEqual((await post('/api/browser-handoff/frame-ack', { view: viewId })).json(), {
           ok: true,
           origin: 'https://accounts.example.test',
+          page: handoffPage,
         });
         assert.equal(await readFrame(), 'second-frame');
         assert.equal(yieldedSecondFrame, true);
+        assert.deepEqual((await post('/api/browser-handoff/frame-ack', { view: viewId })).json(), {
+          ok: true,
+        });
+        assert.equal(await readFrame(), 'third-frame');
+        assert.deepEqual((await post('/api/browser-handoff/frame-ack', { view: viewId })).json(), {
+          ok: true,
+          page: { ...handoffPage, focus: null },
+        });
       } finally {
         frameController.abort();
         await oldViewClosed.promise;
@@ -1649,7 +1675,11 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     },
     view: async function* (_id, signal) {
       viewSignals.push(signal);
-      yield { image: Buffer.from('first frame'), origin: 'https://accounts.example.test' };
+      yield {
+        image: Buffer.from('first frame'),
+        origin: 'https://accounts.example.test',
+        page: { fields: [[0, 0, 0.5, 0.1]], focus: null },
+      };
       while (inputs.length < initialInputs.length && !signal.aborted) await delay(5);
       yield { image: Buffer.from('second frame') };
       await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
@@ -1660,9 +1690,11 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     const client = fixture.client('/synthetic/live-view');
     const frames: string[] = [];
     const origins: Array<string | undefined> = [];
+    const pages: unknown[] = [];
     for await (const frame of client.view!('task', new AbortController().signal)) {
       frames.push(String(frame.image));
       origins.push(frame.origin);
+      pages.push(frame.page);
       if (frames.length === 1) {
         await Promise.all(
           initialInputs.map(async (input, index) => {
@@ -1674,6 +1706,7 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     }
     assert.deepEqual(frames, ['first frame', 'second frame']);
     assert.deepEqual(origins, ['https://accounts.example.test', undefined]);
+    assert.deepEqual(pages, [{ fields: [[0, 0, 0.5, 0.1]], focus: null }, undefined]);
     assert.deepEqual(inputs, initialInputs);
     await assert.rejects(client.control!('task', { type: 'text', text: 'late' }), /not open/);
     const controller = new AbortController();
@@ -2323,6 +2356,74 @@ test('a password typed through the handoff in several pauses hides only the fini
   } finally {
     await computer.dispose();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('the focused field a handoff reports never carries a password, a saved value or a known secret', async () => {
+  const dom = new JSDOM(
+    `<label>Email<input id="email" type="email" value="owner@example.test"></label>
+     <label>Password<input id="password" type="password" value="Synthetic-password"></label>
+     <label>Saved<input id="saved" value="Synthetic saved value"></label>
+     <label>Card<input id="card" autocomplete="cc-number" value="4111 1111 1111 1111"></label>
+     <label>Code<input id="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" value="482913"></label>
+     <label>Note<input id="note" value="before Synthetic-typed-secret after"></label>`,
+    { url: 'https://accounts.example.test/login' },
+  );
+  const { document } = dom.window;
+  const isolated: Record<string, unknown> = {
+    __nodPrivateFields: new Set([document.querySelector('#saved')]),
+  };
+  const inspector = await fakeDevtools({
+    document: 'loader-synthetic',
+    frames: [{ id: 'main', session: 'page', origin: 'https://accounts.example.test' }],
+    frameOf: {},
+    values: new Map(),
+    evaluate: (expression) =>
+      new Function('document', 'globalThis', `return ${expression}`)(document, isolated),
+  });
+  const devtools = await openDevtools(inspector.url, 'fixture-target');
+  const focused = async (id: string) => {
+    document.querySelector<HTMLInputElement>(`#${id}`)!.focus();
+    return (await devtools.typing(['Synthetic-typed-secret']))?.focus;
+  };
+  try {
+    assert.equal((await devtools.typing([]))?.focus, null);
+    assert.deepEqual(await focused('email'), {
+      id: (await focused('email'))!.id,
+      kind: 'email',
+      label: 'Email',
+      host: 'accounts.example.test',
+      value: 'owner@example.test',
+    });
+    const password = await focused('password');
+    assert.deepEqual([password?.kind, password?.value], ['password', '']);
+    document.querySelector<HTMLInputElement>('#password')!.type = 'text';
+    const revealed = await focused('password');
+    assert.deepEqual(
+      [revealed?.id, revealed?.kind, revealed?.value],
+      [password?.id, 'password', ''],
+    );
+    for (const [id, kind] of [
+      ['saved', 'text'],
+      ['card', 'text'],
+      ['code', 'code'],
+      ['note', 'text'],
+    ] as const) {
+      const field = await focused(id);
+      assert.deepEqual([field?.kind, field?.value], [kind, '']);
+    }
+    assert.equal(
+      /Synthetic-password|Synthetic saved value|4111|482913|Synthetic-typed-secret/.test(
+        JSON.stringify(
+          await Promise.all(['password', 'saved', 'card', 'code', 'note'].map(focused)),
+        ),
+      ),
+      false,
+    );
+  } finally {
+    devtools.close();
+    await inspector.close();
+    dom.window.close();
   }
 });
 

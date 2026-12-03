@@ -31,4 +31,44 @@ export const browserHandoffInput = z.discriminatedUnion('type', [
 
 export const browserHandoffInputs = z.array(browserHandoffInput).min(1);
 
+const box = z.tuple([fraction, fraction, fraction, fraction]);
+
+export const browserHandoffField = z
+  .object({
+    id: z.string().min(1).max(64),
+    kind: z.enum(['text', 'password', 'code', 'email', 'tel', 'numeric', 'url', 'select', 'date']),
+    label: z.string().max(80),
+    host: z.string().max(253),
+    value: z.string().max(4096),
+    box: box.optional(),
+    multiline: z.literal(true).optional(),
+    digits: z.literal(true).optional(),
+    masked: z.literal(true).optional(),
+    row: z.literal(true).optional(),
+    length: z.number().int().min(2).max(12).optional(),
+    options: z
+      .array(
+        z
+          .object({
+            value: z.string().max(200),
+            label: z.string().max(120),
+            disabled: z.literal(true).optional(),
+          })
+          .strict(),
+      )
+      .max(300)
+      .optional(),
+    inputType: z.enum(['date', 'time', 'datetime-local', 'month', 'week']).optional(),
+    min: z.string().max(40).optional(),
+    max: z.string().max(40).optional(),
+  })
+  .strict()
+  .refine((field) => !['password', 'code'].includes(field.kind) || field.value === '');
+
+export const browserHandoffPage = z
+  .object({ focus: browserHandoffField.nullable(), fields: z.array(box).max(300) })
+  .strict();
+
 export type BrowserHandoffInput = z.infer<typeof browserHandoffInput>;
+export type BrowserHandoffField = z.infer<typeof browserHandoffField>;
+export type BrowserHandoffPage = z.infer<typeof browserHandoffPage>;

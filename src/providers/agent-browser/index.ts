@@ -63,6 +63,8 @@ interface BrowserState {
   pageSize?: [number, number];
   moved?: number;
   views?: Set<() => void>;
+  layout?: { width: number; height: number };
+  picker?: string;
   privateDocument?: string;
   sealedDocument?: string;
   checkoutAmounts?: { document: string; amounts: Map<string, number> };
@@ -110,6 +112,7 @@ function pageOrigin(url?: string) {
 const holdMs = 30 * 60_000;
 const snapshotChars = 40_000;
 const actionChars = 10_000;
+const narrowestWindow = 500;
 
 const withoutPasskeys = `(() => {
   const container = window.CredentialsContainer && CredentialsContainer.prototype;
@@ -864,6 +867,7 @@ export function createAgentBrowserComputer(options: {
         }
         state.browser = cdpUrl;
         state.pageSize = undefined;
+        delete state.layout;
         if (viewport)
           await command(
             state,
@@ -1175,6 +1179,7 @@ export function createAgentBrowserComputer(options: {
     return serialize(state, async () => {
       if (state.injecting) throw new BrowserLockedError();
       signal?.throwIfAborted();
+      await layOut(state, undefined, signal);
       if (input.action === 'open') {
         const url = browserUrl(input.url ?? '');
         if (state.closing || disposed) throw new BrowserLockedError();
@@ -2270,6 +2275,28 @@ export function createAgentBrowserComputer(options: {
     return buffer;
   }
 
+  async function layOut(state: BrowserState, screen: BrowserState['layout'], signal?: AbortSignal) {
+    const scale = screen ? Math.max(1, narrowestWindow / screen.width) : 1;
+    const layout = screen && {
+      width: Math.round(screen.width * scale),
+      height: Math.round(screen.height * scale),
+    };
+    if (
+      !viewport ||
+      !state.socket ||
+      (layout?.width === state.layout?.width && layout?.height === state.layout?.height)
+    )
+      return;
+    await requestDaemon(
+      state.socket,
+      { action: 'viewport', ...(layout ?? viewport), deviceScaleFactor: 1, mobile: !!layout },
+      signal,
+    );
+    state.layout = layout;
+    state.pageSize = undefined;
+    for (const moved of state.views ?? []) moved();
+  }
+
   async function control(
     id: string,
     input: BrowserHandoffInput,
@@ -2300,6 +2327,7 @@ export function createAgentBrowserComputer(options: {
         for (const moved of state.views ?? []) moved();
         return;
       }
+      if (input.type === 'layout') return layOut(state, input.screen, signal);
       const socket = await daemonSocket(state, signal);
       if (input.type === 'code') {
         const devtools = await inspector(state, signal);
@@ -2371,8 +2399,10 @@ export function createAgentBrowserComputer(options: {
         );
       if (input.type === 'key')
         await requestDaemon(socket, { action: 'press', key: input.key }, signal);
-      if (input.type !== 'mouse' || input.event === 'up')
+      if (input.type !== 'mouse' || input.event === 'up') {
+        if (input.type === 'mouse') delete state.picker;
         for (const moved of state.views ?? []) moved();
+      }
       if (input.type !== 'text' && input.type !== 'key') return;
       const read = z
         .tuple([z.string(), z.string(), z.number().nullable()])
@@ -2421,7 +2451,12 @@ export function createAgentBrowserComputer(options: {
       if (state.injecting || (await privateDocumentOpen(state, signal))) return undefined;
       const devtools = await inspector(state, signal);
       try {
-        return await devtools.typing([...state.secrets]);
+        const page = await devtools.typing([...state.secrets]);
+        const field = page?.focus;
+        const picker = field?.kind === 'select' || field?.kind === 'date' ? field.id : undefined;
+        if (picker && picker !== state.picker) await devtools.closePicker();
+        state.picker = picker;
+        return page;
       } finally {
         devtools.close();
       }

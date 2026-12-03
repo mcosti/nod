@@ -1029,6 +1029,12 @@ export async function openDevtools(url: string, targetId: string, signal?: Abort
     async pick(value: string) {
       return (await everyFrame(pickScript(value), 'focus')).some((item) => item.value === true);
     },
+    async closePicker() {
+      await everyFrame(
+        `(() => { const node = ${active}; if (node && node === globalThis.__nodTyping) { node.blur(); node.focus(); } })()`,
+        'focus',
+      );
+    },
     async row(index?: number) {
       const read = z
         .array(z.string())

@@ -527,6 +527,31 @@ export function BrowserHandoff({
     return () => window.clearTimeout(timer);
   }, [closed, failures]);
 
+  useEffect(() => {
+    if (!live) return;
+    let width = 0;
+    const fit = () => {
+      const wide = touch ? Math.round(screen.current?.clientWidth ?? 0) : 0;
+      if (touch && (wide < 240 || wide === width)) return;
+      width = wide;
+      queue(
+        touch
+          ? {
+              type: 'layout',
+              screen: {
+                width: Math.min(2000, wide),
+                height: Math.min(3000, Math.max(240, window.innerHeight - 160)),
+              },
+            }
+          : { type: 'layout' },
+      );
+    };
+    fit();
+    if (!touch) return;
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [live, expanded]);
+
   const reported = page?.focus ?? null;
   useEffect(() => {
     if (reported) return setFocus(reported);

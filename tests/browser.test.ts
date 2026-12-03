@@ -3064,7 +3064,7 @@ describe('native browser controls', { concurrency: 3 }, () => {
   );
 
   test(
-    'a native handoff reports fields across origins, picks from lists and fills rows of code boxes',
+    'a native handoff reports fields across origins, picks from lists, fills rows of code boxes and lays the page out for a phone',
     { skip: process.env.NOD_TEST_NATIVE_DOWNLOAD !== 'true', timeout: 240_000 },
     async () => {
       const directory = await mkdtemp(join(tmpdir(), 'nod-fields-native-'));
@@ -3087,11 +3087,15 @@ describe('native browser controls', { concurrency: 3 }, () => {
       const { port } = address;
       let socketPath = '';
       const computer = createAgentBrowserComputer({
-        dataRoot: directory,
-        browserExecutable: process.env.NOD_TEST_BROWSER_EXECUTABLE,
+        ...(process.platform === 'linux'
+          ? containerBrowserOptions(directory)
+          : {
+              dataRoot: directory,
+              browserExecutable: process.env.NOD_TEST_BROWSER_EXECUTABLE,
+              headless: true,
+              viewport: { width: 1440, height: 900 },
+            }),
         privateNetwork: true,
-        headless: true,
-        viewport: { width: 1280, height: 720 },
         daemonCommand: async (path, command, signal, timeoutMs) => {
           socketPath = path;
           return existingDaemonCommand(path, command, signal, timeoutMs);
@@ -3099,6 +3103,7 @@ describe('native browser controls', { concurrency: 3 }, () => {
       });
       const controller = new AbortController();
       let page: BrowserHandoffPage | undefined;
+      let picture: Buffer | undefined;
       let viewing: Promise<void> | undefined;
       const settled = async <Value>(
         read: () => Value | false | null | undefined | '' | Promise<Value>,
@@ -3114,7 +3119,8 @@ describe('native browser controls', { concurrency: 3 }, () => {
       const visit = async (path: string, fields: number) => {
         await computer.act('fields', { action: 'open', url: `http://localhost:${port}${path}` });
         viewing ??= (async () => {
-          for await (const frame of computer.view!('fields', controller.signal)) page = frame.page;
+          for await (const frame of computer.view!('fields', controller.signal))
+            ({ page, image: picture } = frame);
         })();
         await settled(() => !page?.focus && page?.fields.length === fields);
       };
@@ -3151,7 +3157,7 @@ describe('native browser controls', { concurrency: 3 }, () => {
         const email = await focusOn(0, (field) => field.kind === 'email');
         assert.equal(email.host, `127.0.0.1:${port}`);
         assert.equal(email.label, 'Email');
-        assert.ok(email.box && email.box[0] > 60 / 1280 && email.box[1] > 40 / 720);
+        assert.ok(email.box && email.box[0] > 60 / 1440 && email.box[1] > 40 / 900);
         await computer.control!('fields', { type: 'text', text: 'ada@example.test' });
         await settled(() => page?.focus?.value === 'ada@example.test');
         await focusOn(1, (field) => field.kind === 'password');
@@ -3225,6 +3231,31 @@ describe('native browser controls', { concurrency: 3 }, () => {
           [18, 'Check 1'],
         ] as const)
           assert.equal((await focusOn(index, (field) => field.label === label)).row, undefined);
+
+        const { loadImage } = await import('@napi-rs/canvas');
+        const sized = (width: number, height: number) =>
+          settled(async () => {
+            const { result } = await existingDaemonCommand(socketPath, {
+              action: 'evaluate',
+              script: '[innerWidth, innerHeight]',
+            });
+            const shown = picture && (await loadImage(picture));
+            return (
+              JSON.stringify(result) === JSON.stringify([width, height]) &&
+              shown?.width === width &&
+              shown.height === height
+            );
+          });
+        await visit('/fields/', 8);
+        await computer.control!('fields', { type: 'layout', screen: { width: 390, height: 700 } });
+        await sized(500, 897);
+        assert.equal((await focusOn(1, (field) => field.kind === 'password')).label, 'Password');
+        await computer.control!('fields', { type: 'layout' });
+        await sized(1440, 900);
+        await computer.control!('fields', { type: 'layout', screen: { width: 600, height: 800 } });
+        await sized(600, 800);
+        await computer.act('fields', { action: 'snapshot' });
+        await sized(1440, 900);
       } finally {
         controller.abort();
         await viewing?.catch(() => {});
@@ -5891,7 +5922,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         if (path === '/api/browser-handoff/frame-ack') return Response.json({ ok: true });
         assert.equal(path, '/api/browser-handoff');
         const inputs = JSON.parse(options.body).inputs;
-        received.push(...inputs);
+        received.push(...inputs.filter(input => input.type !== 'layout'));
         if (inputs.some(input => input.type === 'text' && input.text === 'x'))
           nextInputReceived?.();
         if (inputs.some(input => input.type === 'copy')) {
@@ -6178,6 +6209,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
       window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
       HTMLElement.prototype.scrollIntoView = () => {};
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 320 });
       URL.createObjectURL = () => 'blob:synthetic-frame-' + Math.random();
       URL.revokeObjectURL = () => {};
       const received = [];
@@ -6234,6 +6266,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       try {
         await act(async () => root.render(createElement(BrowserHandoff, { turnId: 'synthetic-turn' })));
         let frame = await show({ fields, focus: null });
+        assert.deepEqual(received, [
+          { type: 'layout', screen: { width: 320, height: window.innerHeight - 160 } },
+        ]);
         let field = document.querySelector('.browser-handoff-field input');
         await tap(frame, 5, 5);
         assert.equal(document.activeElement === field, false);
@@ -6326,8 +6361,10 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
         await act(async () => root.render(createElement(BrowserHandoff, { key: 'pointer', turnId: 'synthetic-turn' })));
         started = false;
+        received.length = 0;
         document.querySelector('.browser-handoff-screen').getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100 });
         await show({ fields, focus: email });
+        assert.deepEqual(received, [{ type: 'layout' }]);
         assert.equal(document.querySelector('.browser-handoff-field, .browser-handoff-over'), null);
         await show({ fields, focus: size });
         const over = document.querySelector('.browser-handoff-screen select.browser-handoff-over');

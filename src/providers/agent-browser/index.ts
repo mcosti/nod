@@ -2503,6 +2503,7 @@ export function createAgentBrowserComputer(options: {
     let page: BrowserHandoffPage | undefined;
     let sent = '';
     let checked = 0;
+    let unread = false;
     let open = true;
     let wake = () => {};
     const stop = () => {
@@ -2534,9 +2535,12 @@ export function createAgentBrowserComputer(options: {
         latest = undefined;
         const settling = Date.now() - (state.moved ?? 0) < 1000;
         const due = Date.now() - checked >= (settling ? 100 : 500);
-        if (!frame && !(image && settling && due)) {
+        if (!frame && !(image && (settling || unread) && due)) {
           await new Promise<void>((resolve) => {
-            const timer = settling ? setTimeout(resolve, 150) : undefined;
+            const timer =
+              settling || unread
+                ? setTimeout(resolve, settling ? 150 : Math.max(0, checked + 500 - Date.now()))
+                : undefined;
             wake = () => {
               clearTimeout(timer);
               resolve();
@@ -2551,6 +2555,7 @@ export function createAgentBrowserComputer(options: {
             frame.metadata.deviceHeight / frame.metadata.pageScaleFactor,
           ];
         }
+        unread = !due;
         if (due) {
           checked = Date.now();
           origin = pageOrigin(await currentUrl(state, signal).catch(() => undefined));

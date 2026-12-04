@@ -3449,6 +3449,12 @@ describe('native browser controls', { concurrency: 3 }, () => {
               /^(?![^]*428913)[^]*\[redacted\]/,
             );
         }
+        assert.ok(page?.focus?.row);
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script: "setTimeout(() => { location.href = '/fields/'; }, 1200)",
+        });
+        await settled(() => !page?.focus && page?.fields.length === 8);
         await visit('/code/advance/', 6);
         const boxes = await focusOn(0, (field) => !!field.row);
         await computer.control!('fields', { type: 'code', text: '4289', field: boxes.id });

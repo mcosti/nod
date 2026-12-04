@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const fraction = z.number().min(0).max(1);
+const fieldId = z.string().min(1).max(64);
 
 export const browserHandoffInput = z.discriminatedUnion('type', [
   z
@@ -19,16 +20,27 @@ export const browserHandoffInput = z.discriminatedUnion('type', [
       deltaY: z.number().int(),
     })
     .strict(),
-  z.object({ type: z.literal('text'), text: z.string().min(1) }).strict(),
+  z
+    .object({ type: z.literal('text'), text: z.string().min(1), field: fieldId.optional() })
+    .strict(),
   z.object({ type: z.literal('copy') }).strict(),
   z
     .object({
       type: z.literal('key'),
       key: z.string().regex(/^[A-Za-z0-9+]+$/),
+      field: fieldId.optional(),
     })
     .strict(),
-  z.object({ type: z.literal('choose'), value: z.string().max(200) }).strict(),
-  z.object({ type: z.literal('code'), text: z.string().regex(/^[0-9A-Za-z]{0,12}$/) }).strict(),
+  z
+    .object({ type: z.literal('choose'), value: z.string().max(200), field: fieldId.optional() })
+    .strict(),
+  z
+    .object({
+      type: z.literal('code'),
+      text: z.string().regex(/^[0-9A-Za-z]{0,12}$/),
+      field: fieldId.optional(),
+    })
+    .strict(),
   z
     .object({
       type: z.literal('layout'),
@@ -49,11 +61,12 @@ const box = z.tuple([fraction, fraction, fraction, fraction]);
 
 export const browserHandoffField = z
   .object({
-    id: z.string().min(1).max(64),
+    id: fieldId,
     kind: z.enum(['text', 'password', 'code', 'email', 'tel', 'numeric', 'url', 'select', 'date']),
     label: z.string().max(80),
     host: z.string().max(253),
     value: z.string().max(4096),
+    truncated: z.literal(true).optional(),
     box: box.optional(),
     multiline: z.literal(true).optional(),
     digits: z.literal(true).optional(),
@@ -80,7 +93,11 @@ export const browserHandoffField = z
   .refine((field) => !['password', 'code'].includes(field.kind) || field.value === '');
 
 export const browserHandoffPage = z
-  .object({ focus: browserHandoffField.nullable(), fields: z.array(box).max(300) })
+  .object({
+    focus: browserHandoffField.nullable(),
+    fields: z.array(box).max(300),
+    taps: z.number().int().min(1).optional(),
+  })
   .strict();
 
 export type BrowserHandoffInput = z.infer<typeof browserHandoffInput>;

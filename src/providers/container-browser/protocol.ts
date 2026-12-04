@@ -89,6 +89,7 @@ const browserAction = z
       .optional(),
     readOnly: z.boolean().optional(),
     observe: z.boolean().optional(),
+    handoff: z.boolean().optional(),
   })
   .strict();
 export const browserCredentialInput = z.object({

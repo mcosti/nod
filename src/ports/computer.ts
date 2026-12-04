@@ -61,6 +61,7 @@ export interface BrowserAction {
   expectTarget?: string;
   readOnly?: boolean;
   observe?: boolean;
+  handoff?: boolean;
 }
 export interface BrowserControl {
   role: string;

@@ -31,6 +31,3 @@
   padding: 24px;
   text-align: center;
 }
-.handoff-link > .browser-handoff-feedback + button {
-  display: none;
-}

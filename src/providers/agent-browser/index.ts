@@ -65,6 +65,8 @@ interface BrowserState {
   views?: Set<() => void>;
   layout?: { width: number; height: number };
   picker?: string;
+  aim?: { field: string; at?: string };
+  taps?: number;
   privateDocument?: string;
   sealedDocument?: string;
   checkoutAmounts?: { document: string; amounts: Map<string, number> };
@@ -1179,7 +1181,7 @@ export function createAgentBrowserComputer(options: {
     return serialize(state, async () => {
       if (state.injecting) throw new BrowserLockedError();
       signal?.throwIfAborted();
-      await layOut(state, undefined, signal);
+      if (!input.handoff) await layOut(state, undefined, signal);
       if (input.action === 'open') {
         const url = browserUrl(input.url ?? '');
         if (state.closing || disposed) throw new BrowserLockedError();
@@ -2308,131 +2310,154 @@ export function createAgentBrowserComputer(options: {
     return serialize(state, async () => {
       if (state.injecting) throw new BrowserLockedError();
       if (await privateDocumentOpen(state, signal)) throw new BrowserLockedError();
-      if (input.type === 'copy') {
-        const devtools = await inspector(state, signal);
-        try {
-          return await devtools.copySelection();
-        } finally {
-          devtools.close();
-        }
-      }
-      if (input.type === 'choose') {
-        const devtools = await inspector(state, signal);
-        try {
-          if (!(await devtools.pick(input.value)))
-            throw new Error('The field is no longer selected.');
-        } finally {
-          devtools.close();
-        }
-        for (const moved of state.views ?? []) moved();
-        return;
-      }
       if (input.type === 'layout') return layOut(state, input.screen, signal);
-      const socket = await daemonSocket(state, signal);
-      if (input.type === 'code') {
-        const devtools = await inspector(state, signal);
-        try {
-          const have = await devtools.row();
-          if (!have) return;
-          const code = [...input.text].slice(0, have.length);
-          const same = (value: string | undefined, index: number) =>
-            value?.toLowerCase() === code[index]?.toLowerCase();
-          let keep = 0;
-          while (keep < code.length && same(have[keep], keep)) keep++;
-          for (let index = have.length - 1; index >= keep; index--) {
-            if (!have[index]) continue;
-            for (const key of ['Backspace', 'Delete']) {
-              if (!(await devtools.row(index))?.[0]) break;
-              await requestDaemon(socket, { action: 'press', key }, signal);
-            }
-          }
-          const enter = async (index: number) => {
-            if (!(await devtools.row(index))) return false;
-            await requestDaemon(
-              socket,
-              { action: 'keyboard', subaction: 'type', text: code[index] },
-              signal,
-            );
-            await delay(30, undefined, { signal });
-            return true;
-          };
-          for (let index = keep; index < code.length; index++) if (!(await enter(index))) return;
-          const now = await devtools.row();
-          const missed = [...code.keys()].filter((index) => !same(now?.[index], index));
-          if (!now || missed.length === code.length || !missed.some((index) => now[index] === ''))
-            return;
-          await delay(200, undefined, { signal });
-          for (const index of missed) if (!(await enter(index))) return;
-        } finally {
-          devtools.close();
-          for (const moved of state.views ?? []) moved();
+      const poke = () => {
+        for (const moved of state.views ?? []) moved();
+      };
+      const aimed =
+        input.type === 'text' ||
+        input.type === 'key' ||
+        input.type === 'choose' ||
+        input.type === 'code'
+          ? input.field
+          : undefined;
+      const devtools =
+        aimed || input.type === 'copy' || input.type === 'choose' || input.type === 'code'
+          ? await inspector(state, signal)
+          : undefined;
+      const steer = async () => {
+        if (input.type === 'copy') return devtools!.copySelection();
+        if (aimed) {
+          const at = await devtools!.held();
+          if (at !== aimed && !(at && state.aim?.field === aimed && state.aim.at === at))
+            return poke();
         }
-        return;
-      }
-      if (input.type === 'mouse') {
-        const [width, height] = (state.pageSize ??= z
-          .tuple([z.number().positive(), z.number().positive()])
-          .parse(await evaluate(state, '[innerWidth, innerHeight]', signal, { readOnly: true })));
-        await requestDaemon(
-          socket,
-          { action: 'mousemove', x: Math.round(input.x * width), y: Math.round(input.y * height) },
-          signal,
-        );
-        if (input.event !== 'move')
+        if (input.type === 'choose') {
+          if (!(await devtools!.pick(input.value)))
+            throw new Error('The field is no longer selected.');
+          return poke();
+        }
+        const socket = await daemonSocket(state, signal);
+        if (input.type === 'code') {
+          try {
+            const have = await devtools!.row();
+            if (!have) return;
+            const code = [...input.text].slice(0, have.length);
+            if (code.length === have.length) {
+              state.secrets.add(code.join(''));
+              await saveState(state);
+            }
+            const same = (value: string | undefined, index: number) =>
+              value?.toLowerCase() === code[index]?.toLowerCase();
+            let keep = 0;
+            while (keep < code.length && same(have[keep], keep)) keep++;
+            for (let index = have.length - 1; index >= keep; index--) {
+              if (!have[index]) continue;
+              for (const key of ['Backspace', 'Delete']) {
+                if (!(await devtools!.row(index))?.[0]) break;
+                await requestDaemon(socket, { action: 'press', key }, signal);
+              }
+            }
+            const enter = async (index: number) => {
+              if (!(await devtools!.row(index))) return false;
+              await requestDaemon(
+                socket,
+                { action: 'keyboard', subaction: 'type', text: code[index] },
+                signal,
+              );
+              await delay(30, undefined, { signal });
+              return true;
+            };
+            for (let index = keep; index < code.length; index++) if (!(await enter(index))) return;
+            const now = await devtools!.row();
+            const missed = [...code.keys()].filter((index) => !same(now?.[index], index));
+            if (!now || missed.length === code.length || !missed.some((index) => now[index] === ''))
+              return;
+            await delay(200, undefined, { signal });
+            for (const index of missed) if (!(await enter(index))) return;
+          } finally {
+            poke();
+          }
+          return;
+        }
+        if (input.type === 'mouse') {
+          const [width, height] = (state.pageSize ??= z
+            .tuple([z.number().positive(), z.number().positive()])
+            .parse(await evaluate(state, '[innerWidth, innerHeight]', signal, { readOnly: true })));
           await requestDaemon(
             socket,
-            { action: `mouse${input.event}`, button: input.button ?? 'left' },
+            {
+              action: 'mousemove',
+              x: Math.round(input.x * width),
+              y: Math.round(input.y * height),
+            },
             signal,
           );
-      }
-      if (input.type === 'wheel')
-        await requestDaemon(
-          socket,
-          { action: 'wheel', deltaX: input.deltaX, deltaY: input.deltaY },
-          signal,
-        );
-      if (input.type === 'text')
-        await requestDaemon(
-          socket,
-          { action: 'keyboard', subaction: 'type', text: input.text },
-          signal,
-        );
-      if (input.type === 'key')
-        await requestDaemon(socket, { action: 'press', key: input.key }, signal);
-      if (input.type !== 'mouse' || input.event === 'up') {
-        if (input.type === 'mouse') delete state.picker;
-        for (const moved of state.views ?? []) moved();
-      }
-      if (input.type !== 'text' && input.type !== 'key') return;
-      const read = z
-        .tuple([z.string(), z.string(), z.number().nullable()])
-        .nullable()
-        .catch(null)
-        .parse(
-          await evaluate(
-            state,
-            "(() => { const field = document.activeElement; if (!(field instanceof HTMLInputElement)) return null; if (field.type === 'password') return [location.origin, field.value, [...document.querySelectorAll('input[type=\"password\"]')].indexOf(field)]; return ['email', 'text', 'tel'].includes(field.type) ? [location.origin, field.value, null] : null; })()",
+          if (input.event !== 'move')
+            await requestDaemon(
+              socket,
+              { action: `mouse${input.event}`, button: input.button ?? 'left' },
+              signal,
+            );
+        }
+        if (input.type === 'wheel')
+          await requestDaemon(
+            socket,
+            { action: 'wheel', deltaX: input.deltaX, deltaY: input.deltaY },
             signal,
-            { readOnly: true },
-          ).catch(() => null),
-        );
-      if (!read?.[1]) return;
-      const [origin, value, field] = read;
-      if (field === null) {
-        state.accounts = [...(state.accounts ?? []), { value, origin, at: Date.now() }].slice(-5);
-        return;
+          );
+        if (input.type === 'text')
+          await requestDaemon(
+            socket,
+            { action: 'keyboard', subaction: 'type', text: input.text },
+            signal,
+          );
+        if (input.type === 'key')
+          await requestDaemon(socket, { action: 'press', key: input.key }, signal);
+        if (input.type !== 'mouse' || input.event === 'up') {
+          if (input.type === 'mouse') {
+            delete state.picker;
+            state.taps = (state.taps ?? 0) + 1;
+          }
+          poke();
+        }
+        if (input.type !== 'text' && input.type !== 'key') return;
+        if (aimed) state.aim = { field: aimed, at: await devtools!.held() };
+        const read = z
+          .tuple([z.string(), z.string(), z.number().nullable()])
+          .nullable()
+          .catch(null)
+          .parse(
+            await evaluate(
+              state,
+              "(() => { const field = document.activeElement; if (!(field instanceof HTMLInputElement)) return null; if (field.type === 'password') return [location.origin, field.value, [...document.querySelectorAll('input[type=\"password\"]')].indexOf(field)]; return ['email', 'text', 'tel'].includes(field.type) ? [location.origin, field.value, null] : null; })()",
+              signal,
+              { readOnly: true },
+            ).catch(() => null),
+          );
+        if (!read?.[1]) return;
+        const [origin, value, field] = read;
+        if (field === null) {
+          state.accounts = [...(state.accounts ?? []), { value, origin, at: Date.now() }].slice(-5);
+          return;
+        }
+        const earlier = state.typed;
+        if (
+          earlier?.fresh &&
+          earlier.origin === origin &&
+          earlier.field === field &&
+          value.startsWith(earlier.value)
+        )
+          state.secrets.delete(earlier.value);
+        state.typed = { value, origin, field, fresh: !state.secrets.has(value), at: Date.now() };
+        state.secrets.add(value);
+        await saveState(state);
+      };
+      try {
+        return await steer();
+      } finally {
+        devtools?.close();
       }
-      const earlier = state.typed;
-      if (
-        earlier?.fresh &&
-        earlier.origin === origin &&
-        earlier.field === field &&
-        value.startsWith(earlier.value)
-      )
-        state.secrets.delete(earlier.value);
-      state.typed = { value, origin, field, fresh: !state.secrets.has(value), at: Date.now() };
-      state.secrets.add(value);
-      await saveState(state);
     });
   }
 
@@ -2456,7 +2481,7 @@ export function createAgentBrowserComputer(options: {
         const picker = field?.kind === 'select' || field?.kind === 'date' ? field.id : undefined;
         if (picker && picker !== state.picker) await devtools.closePicker();
         state.picker = picker;
-        return page;
+        return page && state.taps ? { ...page, taps: state.taps } : page;
       } finally {
         devtools.close();
       }
@@ -2529,7 +2554,7 @@ export function createAgentBrowserComputer(options: {
         if (due) {
           checked = Date.now();
           origin = pageOrigin(await currentUrl(state, signal).catch(() => undefined));
-          page = (await typing(state, signal)) ?? page;
+          if (sent) page = (await typing(state, signal)) ?? page;
         }
         if (!open) break;
         const showing = JSON.stringify(page);
@@ -2539,8 +2564,10 @@ export function createAgentBrowserComputer(options: {
           !state.injecting &&
           !(await privateDocumentOpen(state, signal))
         ) {
-          sent = showing;
+          const first = !sent;
+          sent = showing ?? 'none';
           yield { image, ...(origin ? { origin } : {}), ...(page ? { page } : {}) };
+          if (first) moved();
         }
         if (frame && socket.readyState === WebSocket.OPEN)
           socket.send(JSON.stringify({ type: 'ack', seq: frame.seq }));

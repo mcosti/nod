@@ -46,16 +46,20 @@ export function HandoffLink({ secret }: { secret: string }) {
   async function decline() {
     setDeclining(true);
     try {
-      await api('/api/handoff-link/decline', {
+      await api('/api/browser-handoff/decline', {
         method: 'POST',
-        body: JSON.stringify({ key: secret }),
+        body: JSON.stringify({ turnId: state.turnId }),
       });
       setState({ step: 'declined' });
     } catch (reason) {
       setState(
-        reason instanceof ApiError && reason.status === 404
-          ? { step: 'ended' }
-          : { step: 'failed', error: errorMessage(reason) },
+        !(reason instanceof ApiError)
+          ? { step: 'failed', error: errorMessage(reason) }
+          : reason.code === 'handoff_moved'
+            ? { step: 'moved' }
+            : reason.status === 404
+              ? { step: 'ended' }
+              : { step: 'failed', error: errorMessage(reason) },
       );
     } finally {
       setDeclining(false);
@@ -68,16 +72,15 @@ export function HandoffLink({ secret }: { secret: string }) {
         <span>Nod handed you this page</span>
       </header>
       {state.turnId ? (
-        <>
-          <BrowserHandoff
-            key={state.turnId}
-            turnId={state.turnId}
-            onMoved={() => setState({ step: 'moved' })}
-          />
+        <BrowserHandoff
+          key={state.turnId}
+          turnId={state.turnId}
+          onMoved={() => setState({ step: 'moved' })}
+        >
           <Button variant="ghost" size="sm" disabled={declining} onClick={() => void decline()}>
             I can’t do this here
           </Button>
-        </>
+        </BrowserHandoff>
       ) : state.step === 'opening' ? (
         <Loading label="Opening Nod’s browser…" />
       ) : (
@@ -88,7 +91,7 @@ export function HandoffLink({ secret }: { secret: string }) {
               : state.step === 'declined'
                 ? 'Nod knows you can’t take over here. Go back to your chat with Nod.'
                 : state.step === 'ended'
-                  ? 'This page is no longer waiting for you. Go back to your chat with Nod.'
+                  ? 'This link no longer works. Go back to your chat with Nod, and ask for a new link if Nod still needs you.'
                   : state.error}
           </p>
           {(state.step === 'moved' || state.step === 'failed') && (

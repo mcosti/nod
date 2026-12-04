@@ -1392,11 +1392,13 @@ export async function createApp(dependencies: AppDependencies = {}) {
     try {
       let copiedText: string | undefined;
       for (const input of body.data.inputs) {
+        if (refuseHandoffGuest(request, reply, body.data.turnId)) return reply;
         if ((await handoffBrowser(body.data.turnId)) !== browserId)
           return reply.code(423).send({ error: handoffClosed });
         const result = await control(browserId, input);
         if (input.type === 'copy') copiedText = typeof result === 'string' ? result : undefined;
       }
+      if (refuseHandoffGuest(request, reply, body.data.turnId)) return reply;
       if ((await handoffBrowser(body.data.turnId)) !== browserId)
         return reply.code(423).send({ error: handoffClosed });
       return { ok: true, ...(copiedText === undefined ? {} : { copiedText }) };
@@ -1467,7 +1469,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
     const browserId = await handoffBrowser(body.data.turnId);
     if (!browserId) return reply.code(423).send({ error: handoffClosed });
     try {
-      await act(browserId, { action: body.data.action });
+      await act(browserId, { action: body.data.action, handoff: true });
     } catch (error) {
       const code = error instanceof BrowserActionError ? error.code : undefined;
       return reply
@@ -1494,11 +1496,13 @@ export async function createApp(dependencies: AppDependencies = {}) {
       if (!link || !cookie) return reply.code(404).send({ error: handoffLinkEnded });
       return reply.header('Set-Cookie', cookie).send({ turnId: link.turnId });
     });
-    app.post('/api/handoff-link/decline', { bodyLimit: 4096 }, async (request, reply) => {
-      const link = await linkedTurn(request.body);
-      if (!link || !(await resumeAfterHandoff(link.turnId, true)))
+    app.post('/api/browser-handoff/decline', async (request, reply) => {
+      const body = z.object({ turnId: z.uuid() }).strict().safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: 'Choose a browser handoff.' });
+      if (refuseHandoffGuest(request, reply, body.data.turnId)) return reply;
+      if (!(await resumeAfterHandoff(body.data.turnId, true)))
         return reply.code(404).send({ error: handoffLinkEnded });
-      handoffLinks.end(link.turnId);
+      handoffLinks.end(body.data.turnId);
       return { ok: true };
     });
   }

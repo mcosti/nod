@@ -68,6 +68,7 @@ export function registerLocalAccess(
     'POST /api/browser-handoff/frame-ack',
     'POST /api/browser-handoff/navigate',
     'POST /api/browser-handoff/done',
+    'POST /api/browser-handoff/decline',
   ]);
   const pages = new Set([
     '/',
@@ -142,8 +143,7 @@ export function registerLocalAccess(
       appCallback ||
       connectionBridge ||
       (!desktop &&
-        ((request.method === 'POST' &&
-          ['/api/access', '/api/handoff-link/claim', '/api/handoff-link/decline'].includes(path)) ||
+        ((request.method === 'POST' && ['/api/access', '/api/handoff-link/claim'].includes(path)) ||
           (request.method === 'GET' && path === '/api/privacy')));
     if (
       !open &&

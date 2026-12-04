@@ -4867,6 +4867,14 @@ test(
         ).rows[0].text,
         '2026',
       );
+      const pasted = `https://nod.example.test/handoff/${'k'.repeat(43)}`;
+      assert.equal((await send('pasted-link', `Is ${pasted} safe?`)).statusCode, 200);
+      await fixture.channels.drain();
+      assert.equal(submitted.at(-1), 'Is https://nod.example.test/handoff/[link] safe?');
+      assert.doesNotMatch(
+        JSON.stringify((await pool.query('SELECT text FROM channel_inbox')).rows),
+        /k{43}/,
+      );
     } finally {
       await fixture.app.close();
       await pool.end();

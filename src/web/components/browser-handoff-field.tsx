@@ -1,87 +1,69 @@
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type RefObject,
-} from 'react';
+import { useEffect, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import type { BrowserHandoffField, BrowserHandoffInput } from '../../shared/browser-handoff';
-import { ArrowDown, ArrowUp } from './icons';
+import type { BrowserHandoffField } from '../../shared/browser-handoff';
+import {
+  controlFor,
+  keyboardFor,
+  picked,
+  type KeyboardKind,
+  type MovedFrom,
+} from '../lib/browser-handoff';
+import { ArrowDown, ArrowUp, Check } from './icons';
 import { Button } from './ui';
 
 export type BrowserHandoffControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-type Queue = (input: BrowserHandoffInput) => void;
 
-const unknown: BrowserHandoffField = { id: '', kind: 'text', label: '', host: '', value: '' };
-
-const keyboards = {
-  text: { type: 'text', inputMode: 'text' },
-  password: { type: 'password', inputMode: 'text' },
-  code: { type: 'text', inputMode: 'text' },
-  email: { type: 'email', inputMode: 'email' },
-  tel: { type: 'tel', inputMode: 'tel' },
-  numeric: { type: 'text', inputMode: 'decimal' },
-  url: { type: 'url', inputMode: 'url' },
-} as const;
-
-export function onTypingField(
-  fields: readonly (readonly number[])[] | undefined,
-  at: { x: number; y: number },
-  slop: { x: number; y: number },
-) {
-  return Boolean(
-    fields?.some(
-      ([left, top, width, height]) =>
-        at.x >= left - slop.x &&
-        at.x <= left + width + slop.x &&
-        at.y >= top - slop.y &&
-        at.y <= top + height + slop.y,
-    ),
-  );
-}
-
-export function picked(field: BrowserHandoffField) {
-  return field.kind === 'select' || field.kind === 'date';
-}
+const typed: Record<KeyboardKind, { type: string; inputMode?: 'decimal'; hint: string }> = {
+  text: { type: 'text', hint: 'Type here' },
+  password: { type: 'password', hint: 'Password' },
+  code: { type: 'text', hint: 'Code' },
+  email: { type: 'email', hint: 'Email' },
+  tel: { type: 'tel', hint: 'Phone number' },
+  numeric: { type: 'text', inputMode: 'decimal', hint: 'Number' },
+  url: { type: 'url', hint: 'Web address' },
+};
 
 export function BrowserHandoffPicker({
   field,
+  value,
   control,
-  queue,
-  id,
+  onChoose,
+  onStep,
+  open,
   className,
   style,
 }: {
   field: BrowserHandoffField;
+  value: string;
   control: RefObject<BrowserHandoffControl | null>;
-  queue: Queue;
-  id?: string;
+  onChoose(value: string): void;
+  onStep?(direction: 'previous' | 'next'): void;
+  open?: boolean;
   className?: string;
   style?: CSSProperties;
 }) {
-  const [value, setValue] = useState(field.value);
-  useEffect(() => setValue(field.value), [field.id, field.value]);
   useEffect(() => {
+    if (!open) return;
     try {
       (control.current as HTMLSelectElement | null)?.showPicker?.();
     } catch {}
-  }, [field.id, control]);
+  }, [field.id, open, control]);
   const shared = {
-    id,
     className,
     style,
     value,
     'aria-label': field.label || field.host,
-    onChange: (event: React.ChangeEvent<HTMLSelectElement | HTMLInputElement>) => {
-      setValue(event.currentTarget.value);
-      queue({ type: 'choose', value: event.currentTarget.value });
+    onChange: (event: React.ChangeEvent<HTMLSelectElement | HTMLInputElement>) =>
+      onChoose(event.currentTarget.value),
+    onKeyDown: (event: React.KeyboardEvent) => {
+      if (event.key !== 'Tab' || !onStep) return;
+      event.preventDefault();
+      onStep(event.shiftKey ? 'previous' : 'next');
     },
   };
   return field.kind === 'select' ? (
     <select {...shared} ref={control as RefObject<HTMLSelectElement | null>}>
+      {!field.options?.some((option) => option.value === value) && <option value={value} />}
       {(field.options ?? []).map((option, index) => (
         <option key={index} value={option.value} disabled={option.disabled}>
           {option.label}
@@ -99,194 +81,123 @@ export function BrowserHandoffPicker({
   );
 }
 
-function Typed({
+export function BrowserHandoffFieldBar({
   field,
+  value,
+  bottom,
   control,
-  queue,
-  id,
+  movedFrom,
+  onValue,
+  onChoose,
+  onKey,
+  onBackEmpty,
+  onStep,
 }: {
   field: BrowserHandoffField;
+  value: string;
+  bottom: number;
   control: RefObject<BrowserHandoffControl | null>;
-  queue: Queue;
-  id: string;
+  movedFrom?: MovedFrom;
+  onValue(value: string): void;
+  onChoose(value: string): void;
+  onKey(key: string): void;
+  onBackEmpty(): void;
+  onStep(direction: 'previous' | 'next'): void;
 }) {
-  const edited = useRef({ id: '', value: '', fresh: false });
-  const kept = useRef(new Map<string, string>());
-  const send = useRef(queue);
-  send.current = queue;
-  const initial = useRef(field.value);
-  initial.current = field.value;
-  const secret = field.kind === 'password' || field.kind === 'code';
-  const kind = picked(field) ? 'text' : (field.kind as keyof typeof keyboards);
-  const keyboard = field.multiline
-    ? 'area'
-    : `${kind}${field.digits ? ' digits' : ''}${field.masked ? ' masked' : ''}`;
-
-  useLayoutEffect(() => {
-    const element = control.current;
-    if (!element) return;
-    if (edited.current.id !== field.id) {
-      const typed = edited.current.id ? '' : element.value;
-      const value = secret ? (kept.current.get(field.id) ?? typed) : initial.current;
-      edited.current = { id: field.id, value, fresh: true };
-    }
-    if (element.value !== edited.current.value) element.value = edited.current.value;
-  }, [field.id, secret, keyboard, control]);
-
+  const kind = controlFor(field);
   useEffect(() => {
     const element = control.current;
-    if (!element) return;
+    if (!element || picked(field)) return;
     const erase = (event: Event) => {
-      if (!element.value && (event as InputEvent).inputType.startsWith('delete'))
-        send.current({ type: 'key', key: 'Backspace' });
+      if (!element.value && (event as InputEvent).inputType?.startsWith('delete')) onBackEmpty();
     };
     element.addEventListener('beforeinput', erase);
     return () => element.removeEventListener('beforeinput', erase);
-  }, [keyboard, control]);
-
-  function type(text: string) {
-    for (const [index, line] of text.split('\n').entries()) {
-      if (index) queue({ type: 'key', key: 'Enter' });
-      if (line) queue({ type: 'text', text: line });
-    }
-  }
-
-  function edit(typed: string) {
-    const { value, fresh } = edited.current;
-    const next = field.row ? typed.replace(/[^0-9A-Za-z]/g, '').slice(0, field.length) : typed;
-    if (field.row && control.current && next !== typed) control.current.value = next;
-    if (next === value) return;
-    if (field.row) {
-      queue({ type: 'code', text: next });
-      edited.current = { id: field.id, value: next, fresh: false };
-      kept.current.set(field.id, next);
-      return;
-    }
-    const before = Array.from(value);
-    const after = Array.from(next);
-    let same = 0;
-    while (same < before.length && same < after.length && before[same] === after[same]) same++;
-    if (field.id && ((fresh && value) || before.length - same > 64)) {
-      queue({ type: 'key', key: 'Control+a' });
-      if (next) type(next);
-      else queue({ type: 'key', key: 'Backspace' });
-    } else {
-      for (let index = same; index < before.length; index++)
-        queue({ type: 'key', key: 'Backspace' });
-      type(after.slice(same).join(''));
-    }
-    edited.current = { id: field.id, value: next, fresh: false };
-    if (secret) kept.current.set(field.id, next);
-  }
-
-  function key(event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === 'Tab' || (event.key === 'Enter' && !field.multiline)) {
-      event.preventDefault();
-      queue({ type: 'key', key: `${event.shiftKey ? 'Shift+' : ''}${event.key}` });
-    }
-  }
-
+  });
+  const keyboard = typed[keyboardFor(field.kind)];
   const shared = {
-    id,
-    autoCapitalize: field.multiline ? 'sentences' : 'off',
+    value,
+    'aria-label': field.label || field.host,
+    placeholder: keyboard.hint,
     autoCorrect: 'off',
     spellCheck: false,
-    onInput: (event: React.FormEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-      edit(event.currentTarget.value),
-    onKeyDown: key,
+    onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      onValue(event.currentTarget.value),
   } as const;
-  return field.multiline ? (
-    <textarea
-      {...shared}
-      key={keyboard}
-      ref={control as RefObject<HTMLTextAreaElement | null>}
-      rows={2}
-    />
-  ) : (
-    <input
-      {...shared}
-      key={keyboard}
-      ref={control as RefObject<HTMLInputElement | null>}
-      type={field.masked ? 'password' : keyboards[kind].type}
-      inputMode={field.digits ? 'numeric' : keyboards[kind].inputMode}
-      autoComplete={kind === 'code' ? 'one-time-code' : 'off'}
-      enterKeyHint="go"
-    />
-  );
-}
-
-export function BrowserHandoffFieldBar({
-  field,
-  control,
-  queue,
-}: {
-  field: BrowserHandoffField | null;
-  control: RefObject<BrowserHandoffControl | null>;
-  queue: Queue;
-}) {
-  const id = useId();
-  const bar = useRef<HTMLDivElement>(null);
-  const [typing, setTyping] = useState(false);
-  const shown = field ?? unknown;
-
-  useLayoutEffect(() => {
-    const view = window.visualViewport;
-    const element = bar.current;
-    if (!view || !element) return;
-    const place = () => {
-      element.style.top = `${view.offsetTop + view.height}px`;
-    };
-    place();
-    view.addEventListener('resize', place);
-    view.addEventListener('scroll', place);
-    return () => {
-      view.removeEventListener('resize', place);
-      view.removeEventListener('scroll', place);
-    };
-  }, []);
-
   return createPortal(
-    <div
-      className={`browser-handoff-field${field || typing ? '' : ' browser-handoff-field-idle'}`}
-      ref={bar}
-      onFocus={() => setTyping(true)}
-      onBlur={() => setTyping(false)}
-    >
-      <label htmlFor={id}>
-        <span>{shown.host}</span>
-        {shown.label}
-      </label>
+    <div className="browser-handoff-field" style={{ top: bottom }}>
+      {movedFrom && (
+        <p key={`moved:${field.id}`}>
+          <Check size={14} aria-hidden="true" />
+          {movedFrom.label} <strong>{movedFrom.value}</strong>
+        </p>
+      )}
+      <span key={`label:${field.id}`} aria-live="polite">
+        <strong>{field.host || 'Unknown website'}</strong>
+        {movedFrom && !movedFrom.row && field.label ? `Next: ${field.label}` : field.label}
+      </span>
+      <input
+        className="browser-handoff-step browser-handoff-step-previous"
+        aria-label="Previous"
+        onFocus={() => onStep('previous')}
+      />
       <div>
-        {picked(shown) ? (
+        {picked(field) ? (
           <BrowserHandoffPicker
-            key={shown.kind}
-            field={shown}
+            key={kind}
+            field={field}
+            value={value}
             control={control}
-            queue={queue}
-            id={id}
+            onChoose={onChoose}
+            onStep={onStep}
+          />
+        ) : field.multiline ? (
+          <textarea
+            {...shared}
+            key={kind}
+            ref={control as RefObject<HTMLTextAreaElement | null>}
+            rows={2}
+            autoCapitalize="sentences"
           />
         ) : (
-          <Typed field={shown} control={control} queue={queue} id={id} />
+          <input
+            {...shared}
+            key={kind}
+            ref={control as RefObject<HTMLInputElement | null>}
+            type={field.masked ? 'password' : keyboard.type}
+            inputMode={field.digits ? 'numeric' : keyboard.inputMode}
+            autoComplete={field.kind === 'code' ? 'one-time-code' : 'off'}
+            autoCapitalize={field.kind === 'text' ? 'sentences' : 'off'}
+            enterKeyHint="go"
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Backspace' && !event.currentTarget.value) {
+                event.preventDefault();
+                return onBackEmpty();
+              }
+              if (event.key !== 'Enter' && event.key !== 'Tab') return;
+              event.preventDefault();
+              onKey(`${event.shiftKey ? 'Shift+' : ''}${event.key}`);
+            }}
+          />
         )}
-        {field &&
-          !field.row &&
-          (['Shift+Tab', 'Tab'] as const).map((key) => (
+        {!field.row &&
+          (['previous', 'next'] as const).map((direction) => (
             <Button
-              key={key}
+              key={direction}
               variant="ghost"
               size="icon"
-              aria-label={key === 'Tab' ? 'Next field' : 'Previous field'}
+              tabIndex={-1}
+              aria-label={direction === 'next' ? 'Next field' : 'Previous field'}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
-                queue({ type: 'key', key });
-                control.current?.focus({ preventScroll: true });
-              }}
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => onStep(direction)}
             >
-              {key === 'Tab' ? <ArrowDown size={16} /> : <ArrowUp size={16} />}
+              {direction === 'next' ? <ArrowDown size={16} /> : <ArrowUp size={16} />}
             </Button>
           ))}
       </div>
+      <input className="browser-handoff-step" aria-label="Next" onFocus={() => onStep('next')} />
     </div>,
     document.body,
   );

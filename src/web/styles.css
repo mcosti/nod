@@ -945,6 +945,8 @@ input[type='range']:disabled {
   height: auto;
   cursor: default;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   touch-action: pinch-zoom;
 }
 .browser-handoff-over {
@@ -955,9 +957,19 @@ input[type='range']:disabled {
   opacity: 0;
   cursor: pointer;
 }
+.browser-handoff-keyboard {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  font-size: 16px;
+}
 .browser-handoff-field {
   position: fixed;
-  top: 100%;
   right: 0;
   left: 0;
   z-index: 60;
@@ -968,28 +980,32 @@ input[type='range']:disabled {
   background: var(--surface-overlay);
   transform: translateY(-100%);
 }
-.browser-handoff-field-idle {
-  opacity: 0;
-  pointer-events: none;
-}
-.browser-handoff-field label {
+.browser-handoff-field > :is(span, p) {
   overflow: hidden;
+  margin: 0;
   color: var(--muted-foreground);
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.browser-handoff-field label > span {
+.browser-handoff-field > p svg {
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.browser-handoff-field strong {
   margin-right: 8px;
   color: var(--foreground);
   font-weight: 600;
+}
+.browser-handoff-field > p strong {
+  margin: 0 0 0 4px;
 }
 .browser-handoff-field > div {
   display: flex;
   align-items: center;
   gap: 4px;
 }
-.browser-handoff-field :is(input, textarea, select) {
+.browser-handoff-field > div > :is(input, textarea, select) {
   flex: 1;
   min-width: 0;
   min-height: 40px;
@@ -1000,6 +1016,21 @@ input[type='range']:disabled {
   color: var(--foreground);
   font: inherit;
   font-size: 16px;
+}
+.browser-handoff-step {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0.01;
+  font-size: 16px;
+}
+.browser-handoff-step-previous {
+  top: 0;
+  bottom: auto;
 }
 .browser-handoff-bar {
   display: flex;
@@ -1140,6 +1171,23 @@ input[type='range']:disabled {
     max-width: calc(100vw - 16px);
     max-height: calc(100dvh - var(--desktop-titlebar-height, 0px) - 16px);
   }
+}
+body.browser-handoff-open {
+  overflow: hidden;
+}
+.browser-handoff-expanded.browser-handoff-touch {
+  inset: 0;
+  width: auto;
+  max-width: none;
+  max-height: none;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  border: 0;
+  border-radius: 0;
+  transform: none;
+}
+.browser-handoff-expanded.browser-handoff-touch .browser-handoff-screen img {
+  height: 100%;
+  max-height: none;
 }
 .message-user {
   justify-content: flex-end;

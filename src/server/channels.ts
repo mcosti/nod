@@ -33,6 +33,7 @@ import type {
 import { createCardInteractions } from './card-interactions.ts';
 import type { ChatConfirmationInput } from './approvals.ts';
 import { channelText } from './channel-text.ts';
+import { withoutHandoffLinks } from './handoff-link.ts';
 import { appPages } from '../shared/app-links.ts';
 import { pendingAnswerChoicesSql } from './answer-choices.ts';
 
@@ -881,7 +882,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       });
     if (!parsed.success || parsed.data.channelId !== channelId) return dropped('invalid_message');
     const { accountId, senderId, messageId, threadId, sentAt, replyToMessageId } = parsed.data;
-    let { text } = parsed.data;
+    let text = withoutHandoffLinks(parsed.data.text);
     const identity = { provider: channelId, account_id: accountId, sender_id: senderId };
     if (closed || replacing) return;
     if (!permitted(identity)) return dropped('not_linked');

@@ -130,10 +130,13 @@ const typingScript = (secrets: string[]) => String.raw`(() => {
       if (!ids.has(item)) ids.set(item, (globalThis.__nodFieldCount = (globalThis.__nodFieldCount ?? 0) + 1));
       return mark + ':' + ids.get(item);
     };
-    const shown = (value) => vaulted.has(node) || /cc-|one-time-code|password/.test(says(node, 'autocomplete')) || secrets.some((secret) => value.includes(secret)) ? '' : value.slice(0, 4096);
+    const leaks = (value) => secrets.some((secret) => value.includes(secret));
+    const hidden = (value) => vaulted.has(node) || /cc-|one-time-code|password/.test(says(node, 'autocomplete')) || leaks(value);
+    const text = (value) => hidden(value) ? { value: '' } : value.length > 4096 ? { value: '', truncated: true } : { value };
     const field = (kind, extra) => {
       globalThis.__nodTyping = node;
-      return { id: idOf(node), kind, label: label(), value: '', box: place(node), ...extra };
+      const name = label();
+      return { id: idOf(node), kind, label: leaks(name) ? '' : name, value: '', box: place(node), ...extra };
     };
     const digits = (item) => item.type === 'number' || item.type === 'tel' || ['numeric', 'decimal'].includes(says(item, 'inputmode'));
     const rowOf = () => {
@@ -159,13 +162,20 @@ const typingScript = (secrets: string[]) => String.raw`(() => {
       while (start > 0 && near(like[start - 1], like[start])) start--;
       while (end < like.length - 1 && near(like[end], like[end + 1])) end++;
       const row = like.slice(start, end + 1);
-      return row.length >= 4 && row.length <= 8 ? row : null;
+      if (row.length < 4 || row.length > 8) return null;
+      if (row.some((item) => says(item, 'autocomplete').includes('one-time-code'))) return row;
+      const between = document.createRange();
+      between.setStartBefore(row[0]);
+      between.setEndAfter(row[row.length - 1]);
+      if (/[\p{L}\p{N}]/u.test(between.toString()) || new Set(row.map((item) => item.labels?.[0]).filter(Boolean)).size > 1) return null;
+      const alone = (item) => [...item.parentNode.querySelectorAll('input, select, textarea')].every((other) => row.includes(other));
+      return row.every((item) => digits(item) || /\\d|0-9/.test(item.pattern ?? '')) || row.every((item) => item.type === 'password') || row.every(alone) ? row : null;
     };
     const focus = (() => {
       if (!node || node.disabled || node.readOnly) return null;
-      if (node.tagName === 'TEXTAREA') return field('text', { value: shown(node.value), multiline: true });
-      if (node.tagName === 'SELECT') return node.multiple ? null : field('select', { value: node.value.slice(0, 200), options: [...node.options].slice(0, 300).map((option) => ({ value: option.value.slice(0, 200), label: clip(option.label || option.text, 120), ...(option.disabled ? { disabled: true } : {}) })) });
-      if (node.tagName !== 'INPUT') return node.isContentEditable ? field('text', { value: shown(node.innerText ?? ''), multiline: true }) : null;
+      if (node.tagName === 'TEXTAREA') return field('text', { ...text(node.value), multiline: true });
+      if (node.tagName === 'SELECT') return node.multiple ? null : field('select', { value: hidden(node.value) ? '' : node.value.slice(0, 200), options: [...node.options].slice(0, 300).map((option) => ({ value: option.value.slice(0, 200), label: clip(option.label || option.text, 120), ...(option.disabled ? { disabled: true } : {}) })).filter((option) => !leaks(option.value) && !leaks(option.label)) });
+      if (node.tagName !== 'INPUT') return node.isContentEditable ? field('text', { ...text(node.innerText ?? ''), multiline: true }) : null;
       const type = node.type;
       if (untyped.includes(type)) return null;
       const row = rowOf();
@@ -176,24 +186,25 @@ const typingScript = (secrets: string[]) => String.raw`(() => {
         const top = Math.min(...boxes.map((box) => box[1]));
         return { ...field('code', { row: true, length: row.length, ...(digits(row[0]) || /\\d|0-9/.test(row[0].pattern ?? '') ? { digits: true } : {}), ...(type === 'password' ? { masked: true } : {}) }), id: idOf(row[0]), label: '', box: [left, top, Math.max(...boxes.map((box) => box[0] + box[2])) - left, Math.max(...boxes.map((box) => box[1] + box[3])) - top] };
       }
-      if (dated.includes(type)) return field('date', { value: node.value, inputType: type, min: node.min.slice(0, 40), max: node.max.slice(0, 40) });
+      if (dated.includes(type)) return field('date', { value: hidden(node.value) ? '' : node.value, inputType: type, min: node.min.slice(0, 40), max: node.max.slice(0, 40) });
       if (type === 'password' || passwords.has(node)) return field('password');
       const mode = says(node, 'inputmode');
       const auto = says(node, 'autocomplete');
       if (auto.includes('one-time-code')) return field('code', { ...(node.maxLength >= 4 && node.maxLength <= 12 ? { length: node.maxLength } : {}), ...(digits(node) ? { digits: true } : {}) });
-      const value = shown(node.value);
-      if (type === 'email' || mode === 'email' || auto.includes('email')) return field('email', { value });
-      if (type === 'tel' || mode === 'tel' || auto.startsWith('tel')) return field('tel', { value });
-      if (type === 'number' || mode === 'numeric' || mode === 'decimal') return field('numeric', { value });
-      if (type === 'url' || mode === 'url') return field('url', { value });
-      return field('text', { value });
+      const value = text(node.value);
+      if (type === 'email' || mode === 'email' || auto.includes('email')) return field('email', value);
+      if (type === 'tel' || mode === 'tel' || auto.startsWith('tel')) return field('tel', value);
+      if (type === 'number' || mode === 'numeric' || mode === 'decimal') return field('numeric', value);
+      if (type === 'url' || mode === 'url') return field('url', value);
+      return field('text', value);
     })();
     return { size: [view.innerWidth, view.innerHeight], fields, focus };
   })()`;
 const pickScript = (value: string) =>
   `(() => { const node = ${active}; if (!node || node !== globalThis.__nodTyping) return false; const view = document.defaultView; const select = node.tagName === 'SELECT'; if (!select && !(node.tagName === 'INPUT' && ['date', 'time', 'datetime-local', 'month', 'week'].includes(node.type))) return false; const value = ${JSON.stringify(value)}; if (select && ![...node.options].some((option) => option.value === value && !option.disabled)) return false; Object.getOwnPropertyDescriptor((select ? view.HTMLSelectElement : view.HTMLInputElement).prototype, 'value').set.call(node, value); node.dispatchEvent(new view.Event('input', { bubbles: true })); node.dispatchEvent(new view.Event('change', { bubbles: true })); return true; })()`;
+const heldScript = `(() => { const node = ${active}; if (!node) return null; const row = globalThis.__nodRow; const item = row?.includes(node) ? row[0] : node; const ids = (globalThis.__nodFieldIds ??= new WeakMap()); if (!ids.has(item)) { if (!item.matches('input, textarea, select') && !item.isContentEditable) return null; ids.set(item, (globalThis.__nodFieldCount = (globalThis.__nodFieldCount ?? 0) + 1)); } return (globalThis.__nodDocument ??= Math.random().toString(36).slice(2)) + ':' + ids.get(item); })()`;
 const rowScript = (index?: number) =>
-  `(() => { const row = globalThis.__nodRow; if (!row?.every((box) => box.isConnected)) return null; if (${index === undefined}) return row.map((box) => box.value); const box = row[${index ?? 0}]; if (!box || box.disabled) return null; box.focus(); if (typeof box.select === 'function') try { box.select(); } catch {} return [box.value]; })()`;
+  `(() => { const row = globalThis.__nodRow; if (!row?.every((box) => box.isConnected) || !row.includes(${active})) return null; if (${index === undefined}) return row.map((box) => box.value); const box = row[${index ?? 0}]; if (!box || box.disabled) return null; box.focus(); if (typeof box.select === 'function') try { box.select(); } catch {} return [box.value]; })()`;
 const typingFrame = z.object({
   size: z.tuple([z.number().positive(), z.number().positive()]),
   fields: z.array(z.tuple([z.number(), z.number(), z.number(), z.number()])).max(300),
@@ -1018,7 +1029,7 @@ export async function openDevtools(url: string, targetId: string, signal?: Abort
       const focus = hit
         ? {
             ...hit.focus,
-            host: host(hit.origin) || host(frames.find((item) => item.session === page)!.origin),
+            host: host(hit.origin),
             box,
           }
         : null;
@@ -1035,11 +1046,21 @@ export async function openDevtools(url: string, targetId: string, signal?: Abort
         'focus',
       );
     },
+    async held() {
+      const read = z
+        .string()
+        .safeParse(
+          (await everyFrame(heldScript, 'focus', false)).find((item) => item.value !== null)?.value,
+        );
+      return read.success ? read.data : undefined;
+    },
     async row(index?: number) {
       const read = z
         .array(z.string())
         .safeParse(
-          (await everyFrame(rowScript(index))).find((item) => Array.isArray(item.value))?.value,
+          (await everyFrame(rowScript(index), 'focus', false)).find((item) =>
+            Array.isArray(item.value),
+          )?.value,
         );
       return read.success ? read.data : undefined;
     },

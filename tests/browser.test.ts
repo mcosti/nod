@@ -128,10 +128,12 @@ test(
       { origin: 'https://nod.example.test', desktop: true, port },
     ])
       assert.equal(createHandoffLinks(refused), undefined);
+    let linkAge = 0;
     const handoffLinks = createHandoffLinks({
       origin: 'https://nod.example.test',
       desktop: false,
       port,
+      now: () => Date.now() + linkAge,
     })!;
     const linkKey = (turn: string) => {
       const link = handoffLinks.mint(turn);
@@ -311,7 +313,7 @@ test(
       assert.equal(frames[0].subarray(4).toString(), 'synthetic-live-frame');
       assert.deepEqual(controls, [
         [next.id, click],
-        [next.id, { action: 'back' }],
+        [next.id, { action: 'back', handoff: true }],
       ]);
       const copied = await post('/api/browser-handoff', { inputs: [{ type: 'copy' }] });
       assert.equal(copied.statusCode, 200);
@@ -521,7 +523,9 @@ test(
       assert.deepEqual(first.response.json(), { turnId: nextTurnId });
       assert.match(
         String(first.response.headers['set-cookie']),
-        /; Path=\/api\/browser-handoff; HttpOnly; SameSite=Strict; Secure$/,
+        new RegExp(
+          `^nod-handoff-${port}-${nextTurnId}=[A-Za-z0-9_-]+; Path=/api/browser-handoff; Max-Age=3600; HttpOnly; SameSite=Strict; Secure$`,
+        ),
       );
       assert.deepEqual(await guestHandoff(first.cookie), [200, 200, 200]);
       assert.deepEqual(await guestHandoff(first.cookie, turnId), [404, 404, 404]);
@@ -554,6 +558,16 @@ test(
       assert.deepEqual(await guestHandoff(first.cookie), [409, 409, 409]);
       assert.deepEqual(await guestHandoff(second.cookie), [200, 200, 200]);
       controls.length = controlled;
+      onCopy = async () => void (await claim(secret));
+      const taken = await linkPost(
+        '/api/browser-handoff',
+        { turnId: nextTurnId, inputs: [{ type: 'copy' }, click] },
+        second.cookie,
+      );
+      onCopy = undefined;
+      assert.equal(taken.json().code, 'handoff_moved');
+      assert.equal(taken.body.includes('Synthetic selected text'), false);
+      assert.deepEqual(controls.splice(controlled), [[next.id, { type: 'copy' }]]);
       const copyStarted = deferred();
       const copyRelease = deferred();
       onCopy = async () => {
@@ -791,7 +805,17 @@ test(
       assert.equal((await claim(guestKey)).response.statusCode, 404);
       const declinedTurn = await backgroundHandoff();
       const declinedKey = linkKey(declinedTurn);
-      const declined = await linkPost('/api/handoff-link/decline', { key: declinedKey });
+      const otherTurn = await backgroundHandoff();
+      const other = await claim(linkKey(otherTurn));
+      const decline = (cookie?: string) =>
+        linkPost('/api/browser-handoff/decline', { turnId: declinedTurn }, cookie);
+      assert.equal((await decline()).statusCode, 401);
+      assert.equal((await decline(other.cookie)).statusCode, 404);
+      const decliner = await claim(declinedKey);
+      const both = `${other.cookie}; ${decliner.cookie}`;
+      assert.deepEqual(await guestHandoff(both, otherTurn), [200, 200, 200]);
+      assert.deepEqual(await guestHandoff(both, declinedTurn), [200, 200, 200]);
+      const declined = await decline(both);
       assert.deepEqual(declined.json(), { ok: true });
       assert.equal((await claim(declinedKey)).response.statusCode, 404);
       assert.equal(
@@ -803,10 +827,9 @@ test(
         [declinedTurn],
       );
       assert.match(resume.rows[0]!.prompt, /cannot take over/);
-      assert.equal(
-        (await linkPost('/api/handoff-link/decline', { key: declinedKey })).statusCode,
-        404,
-      );
+      assert.equal((await decline(decliner.cookie)).statusCode, 401);
+      linkAge = 61 * 60_000;
+      assert.deepEqual(await guestHandoff(both, otherTurn), [401, 401, 401]);
     } finally {
       await app.close();
       await stopThreadWorkers();
@@ -2533,7 +2556,12 @@ test('the focused field a handoff reports never carries a password, a saved valu
      <label>Saved<input id="saved" value="Synthetic saved value"></label>
      <label>Card<input id="card" autocomplete="cc-number" value="4111 1111 1111 1111"></label>
      <label>Code<input id="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" value="482913"></label>
-     <label>Note<input id="note" value="before Synthetic-typed-secret after"></label>`,
+     <label>Note<input id="note" value="before Synthetic-typed-secret after"></label>
+     <label>Hint: Synthetic-typed-secret<input id="hinted" value="plain"></label>
+     <label>Month<select id="month" autocomplete="cc-exp-month"><option value="01">January</option><option value="03" selected>March</option></select></label>
+     <label>Expiry<input id="expiry" type="month" autocomplete="cc-exp" value="2030-06"></label>
+     <label>Answer<select id="answer"><option value="a">Synthetic-typed-secret</option><option value="b" selected>Blue</option></select></label>
+     <label>Essay<textarea id="essay"></textarea></label>`,
     { url: 'https://accounts.example.test/login' },
   );
   const { document } = dom.window;
@@ -2579,10 +2607,24 @@ test('the focused field a handoff reports never carries a password, a saved valu
       const field = await focused(id);
       assert.deepEqual([field?.kind, field?.value], [kind, '']);
     }
+    const hinted = await focused('hinted');
+    assert.deepEqual([hinted?.label, hinted?.value], ['', 'plain']);
+    const month = await focused('month');
+    assert.deepEqual([month?.kind, month?.value, month?.options?.length], ['select', '', 2]);
+    const expiry = await focused('expiry');
+    assert.deepEqual([expiry?.kind, expiry?.value], ['date', '']);
+    assert.deepEqual((await focused('answer'))?.options, [{ value: 'b', label: 'Blue' }]);
+    document.querySelector<HTMLTextAreaElement>('#essay')!.value = 'long '.repeat(1000);
+    const essay = await focused('essay');
+    assert.deepEqual([essay?.value, essay?.truncated], ['', true]);
     assert.equal(
-      /Synthetic-password|Synthetic saved value|4111|482913|Synthetic-typed-secret/.test(
+      /Synthetic-password|Synthetic saved value|4111|482913|Synthetic-typed-secret|2030-06/.test(
         JSON.stringify(
-          await Promise.all(['password', 'saved', 'card', 'code', 'note'].map(focused)),
+          await Promise.all(
+            ['password', 'saved', 'card', 'code', 'note', 'hinted', 'expiry', 'answer'].map(
+              focused,
+            ),
+          ),
         ),
       ),
       false,
@@ -2633,6 +2675,16 @@ test('a list or date choice from the handoff reaches only the field that still h
         ],
       ],
     );
+    const size = (await focus('size'))?.id;
+    assert.equal(await devtools.held(), size);
+    document.querySelector<HTMLElement>('#name')!.focus();
+    const unreported = await devtools.held();
+    assert.ok(unreported && unreported !== size);
+    assert.equal((await focus('name'))?.id, unreported);
+    document.body.focus();
+    document.querySelector<HTMLElement>('#name')!.blur();
+    assert.equal(await devtools.held(), undefined);
+    await focus('size');
     assert.equal(await devtools.pick('l'), false);
     assert.equal(await devtools.pick('absent'), false);
     assert.equal(await devtools.pick('m'), true);
@@ -3240,8 +3292,8 @@ describe('native browser controls', { concurrency: 3 }, () => {
         const kind = path.endsWith('.css') ? 'css' : path.endsWith('.js') ? 'javascript' : 'html';
         response.setHeader('content-type', `text/${kind}`);
         response.end(
-          path === '/framed'
-            ? `<body style="margin:0"><iframe src="http://127.0.0.1:${port}/fields/" style="margin:40px 0 0 60px;width:900px;height:800px;border:4px solid"></iframe>`
+          path === '/framed' || path === '/opaque'
+            ? `<body style="margin:0"><iframe src="${path === '/framed' ? `http://127.0.0.1:${port}/fields/` : "data:text/html,<label>Email <input type='email'></label>"}" style="margin:40px 0 0 60px;width:900px;height:800px;border:4px solid"></iframe>`
             : await readFile(join(pages, path.endsWith('/') ? `${path}index.html` : path)).catch(
                 () => '',
               ),
@@ -3319,6 +3371,8 @@ describe('native browser controls', { concurrency: 3 }, () => {
             ).result === value,
         );
       try {
+        await visit('/opaque', 1);
+        assert.equal((await focusOn(0, (field) => field.kind === 'email')).host, '');
         await visit('/framed', 8);
         const email = await focusOn(0, (field) => field.kind === 'email');
         assert.equal(email.host, `127.0.0.1:${port}`);
@@ -3375,7 +3429,23 @@ describe('native browser controls', { concurrency: 3 }, () => {
           }
           await computer.control!('fields', { type: 'code', text: code });
           await shows(code.toUpperCase());
+          if (name === 'autosubmit')
+            assert.match(
+              (await computer.act('fields', { action: 'snapshot' })).text,
+              /^(?![^]*428913)[^]*\[redacted\]/,
+            );
         }
+        await visit('/code/advance/', 6);
+        const boxes = await focusOn(0, (field) => !!field.row);
+        await computer.control!('fields', { type: 'code', text: '4289', field: boxes.id });
+        await shows('4289');
+        await computer.control!('fields', { type: 'code', text: '111111', field: 'stale:1' });
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script: 'document.activeElement.blur()',
+        });
+        await computer.control!('fields', { type: 'code', text: '222222' });
+        await shows('4289');
 
         for (const [name, fields, value] of [
           ['single', 1, '428913'],
@@ -3390,11 +3460,12 @@ describe('native browser controls', { concurrency: 3 }, () => {
           await computer.control!('fields', { type: 'text', text: '428913' });
           await shows(value);
         }
-        await visit('/code/notcode/', 21);
+        await visit('/code/notcode/', 25);
         for (const [index, label] of [
           [9, 'Adults'],
           [13, 'Monday'],
           [18, 'Check 1'],
+          [21, 'Initial'],
         ] as const)
           assert.equal((await focusOn(index, (field) => field.label === label)).row, undefined);
 
@@ -3413,7 +3484,31 @@ describe('native browser controls', { concurrency: 3 }, () => {
             );
           });
         await visit('/fields/', 8);
+        const phone = await focusOn(2, (field) => field.kind === 'tel');
+        await computer.control!('fields', { type: 'text', text: '555', field: phone.id });
+        await computer.control!('fields', { type: 'text', text: '999', field: 'stale:1' });
+        await computer.control!('fields', { type: 'key', key: 'Tab', field: phone.id });
+        await computer.control!('fields', { type: 'text', text: '4', field: phone.id });
+        await computer.control!('fields', { type: 'key', key: 'Shift+Tab', field: 'stale:1' });
+        assert.deepEqual(
+          (
+            await existingDaemonCommand(socketPath, {
+              action: 'evaluate',
+              script:
+                "['phone', 'guests'].map((name) => document.querySelector(`[name=${name}]`).value)",
+            })
+          ).result,
+          ['555', '4'],
+        );
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script: "document.querySelector('textarea').value = 'long '.repeat(1000)",
+        });
+        const note = await focusOn(7, (field) => !!field.multiline);
+        assert.deepEqual([note.value, note.truncated], ['', true]);
         await computer.control!('fields', { type: 'layout', screen: { width: 390, height: 700 } });
+        await sized(500, 897);
+        await computer.act('fields', { action: 'reload', handoff: true });
         await sized(500, 897);
         assert.equal((await focusOn(1, (field) => field.kind === 'password')).label, 'Password');
         await computer.control!('fields', { type: 'layout' });
@@ -6376,6 +6471,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
       HTMLElement.prototype.scrollIntoView = () => {};
       Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 320 });
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 500 });
+      HTMLElement.prototype.setPointerCapture = () => {};
       URL.createObjectURL = () => 'blob:synthetic-frame-' + Math.random();
       URL.revokeObjectURL = () => {};
       const received = [];
@@ -6415,36 +6512,54 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await settle();
         return frame;
       };
+      const finger = (frame, type, clientX, clientY) => act(async () => frame.dispatchEvent(Object.assign(
+        new dom.window.MouseEvent(type, { button: 0, clientX, clientY, bubbles: true, cancelable: true }),
+        type === 'click' ? {} : { pointerType: 'touch', pointerId: 1 },
+      )));
       const tap = async (frame, clientX, clientY) => {
-        for (const type of ['mousedown', 'mouseup', 'click'])
-          await act(async () => frame.dispatchEvent(new dom.window.MouseEvent(type, {
-            button: 0, clientX, clientY, bubbles: true, cancelable: true,
-          })));
+        for (const type of ['pointerdown', 'pointerup', 'click']) await finger(frame, type, clientX, clientY);
       };
+      const setValue = (field, value) => Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(field), 'value',
+      ).set.call(field, value);
       const write = async (field, value) => {
-        field.value = value;
+        setValue(field, value);
         await act(async () => field.dispatchEvent(new Event('input', { bubbles: true })));
         await settle();
       };
+      const typed = () => received.filter(input => input.type !== 'mouse');
+      const shadow = () => document.querySelector('.browser-handoff-field div > :is(input, textarea, select)');
       const password = { id: 'synthetic:1', kind: 'password', label: 'Password', host: 'accounts.example.test', value: '' };
       const email = { id: 'synthetic:2', kind: 'email', label: 'Email', host: 'accounts.example.test', value: 'owner@example.test' };
+      const size = { id: 'synthetic:3', kind: 'select', label: 'Size', host: 'accounts.example.test', value: 's',
+        box: [0.4, 0.4, 0.2, 0.2], options: [{ value: 's', label: 'Small' }, { value: 'm', label: 'Medium' }] };
       const fields = [[0.4, 0.4, 0.2, 0.2]];
       try {
         await act(async () => root.render(createElement(BrowserHandoff, { turnId: 'synthetic-turn' })));
         let frame = await show({ fields, focus: null });
-        assert.deepEqual(received, [
-          { type: 'layout', screen: { width: 320, height: window.innerHeight - 160 } },
-        ]);
-        let field = document.querySelector('.browser-handoff-field input');
+        assert.deepEqual(received, [{ type: 'layout', screen: { width: 320, height: 500 } }]);
+        const screen = document.querySelector('.browser-handoff-screen');
+        let screenFocused = 0;
+        screen.focus = () => { screenFocused++; };
+        const drops = [];
+        document.addEventListener('focusout', (event) => { if (!event.relatedTarget) drops.push(event.target.type); });
+        const hidden = [...document.querySelectorAll('.browser-handoff-keyboard')];
+        assert.equal(hidden.length, 7);
+        received.length = 0;
         await tap(frame, 5, 5);
-        assert.equal(document.activeElement === field, false);
+        assert.equal(document.activeElement, document.body);
+        await settle();
+        assert.deepEqual(received, [
+          { type: 'mouse', event: 'down', x: 0.05, y: 0.05, button: 'left' },
+          { type: 'mouse', event: 'up', x: 0.05, y: 0.05, button: 'left' },
+        ]);
+        assert.equal(document.querySelector('.browser-handoff-field'), null);
         await tap(frame, 50, 50);
-        assert.equal(document.activeElement === field, true);
-        frame = await show({ fields, focus: password });
-        field = document.querySelector('.browser-handoff-field input');
-        assert.equal(document.activeElement === field, true);
-        assert.equal(field.type, 'password');
-        assert.equal(field.value, '');
+        assert.equal(document.activeElement, hidden[0]);
+        frame = await show({ fields, focus: password, taps: 1 });
+        let field = shadow();
+        assert.equal(document.activeElement, field);
+        assert.deepEqual([field.type, field.value], ['password', '']);
         assert.match(document.querySelector('.browser-handoff-field').textContent, /accounts\.example\.test/);
         received.length = 0;
         await write(field, 'Syn');
@@ -6453,77 +6568,101 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await act(async () => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
         await settle();
         assert.deepEqual(received, [
-          { type: 'text', text: 'Syn' },
-          { type: 'text', text: 'th' },
-          { type: 'key', key: 'Backspace' },
-          { type: 'key', key: 'Enter' },
+          { type: 'text', text: 'Syn', field: 'synthetic:1' },
+          { type: 'text', text: 'th', field: 'synthetic:1' },
+          { type: 'key', key: 'Backspace', field: 'synthetic:1' },
+          { type: 'key', key: 'Enter', field: 'synthetic:1' },
         ]);
-        await tap(frame, 50, 50);
-        assert.equal(document.activeElement === field, true);
-        frame = await show({ fields, focus: { ...password, value: '' } });
-        assert.equal(document.querySelector('.browser-handoff-field input').value, 'Synt');
-        frame = await show({ fields, focus: email });
-        field = document.querySelector('.browser-handoff-field input');
-        assert.equal(document.activeElement === field, true);
+        frame = await show({ fields, focus: email, taps: 1 });
+        field = shadow();
+        assert.equal(document.activeElement, field);
         assert.deepEqual([field.type, field.value], ['email', 'owner@example.test']);
+        assert.deepEqual(drops, []);
         received.length = 0;
         await write(field, 'owner@example.test.invalid');
         await write(field, 'owner@example.test.invalid2');
-        assert.deepEqual(received.filter(input => input.type !== 'mouse'), [
-          { type: 'key', key: 'Control+a' },
-          { type: 'text', text: 'owner@example.test.invalid' },
-          { type: 'text', text: '2' },
+        assert.deepEqual(received, [
+          { type: 'key', key: 'Control+a', field: 'synthetic:2' },
+          { type: 'text', text: 'owner@example.test.invalid', field: 'synthetic:2' },
+          { type: 'text', text: '2', field: 'synthetic:2' },
         ]);
         received.length = 0;
         await act(async () => document.querySelector('.browser-handoff-field [aria-label="Next field"]').click());
         await settle();
-        assert.deepEqual(received, [{ type: 'key', key: 'Tab' }]);
-        assert.equal(document.activeElement === field, true);
-        const size = { id: 'synthetic:3', kind: 'select', label: 'Size', host: 'accounts.example.test', value: 's',
-          box: [0.4, 0.4, 0.2, 0.2], options: [{ value: 's', label: 'Small' }, { value: 'm', label: 'Medium' }] };
-        await show({ fields, focus: size });
-        const list = document.querySelector('.browser-handoff-field select');
-        assert.deepEqual([list.value, list.options.length], ['s', 2]);
+        assert.deepEqual(received, [{ type: 'key', key: 'Tab', field: 'synthetic:2' }]);
+        assert.equal(document.activeElement, field);
+        await tap(frame, 50, 50);
+        assert.equal(document.activeElement, field);
+        assert.deepEqual(drops, []);
+        await act(async () => field.blur());
+        await settle();
+        assert.equal(document.querySelector('.browser-handoff-field'), null);
+        assert.deepEqual(drops.splice(0), ['email']);
+        await tap(frame, 50, 50);
+        assert.equal(document.activeElement, hidden[3]);
+        await settle();
+        field = shadow();
+        assert.equal(document.activeElement, field);
+        assert.equal(field.value, 'owner@example.test.invalid2');
+        frame = await show({ fields, focus: size, taps: 2 });
+        const list = shadow();
+        assert.deepEqual([list.tagName, list.value, list.options.length], ['SELECT', 's', 2]);
         received.length = 0;
         list.value = 'm';
         await act(async () => list.dispatchEvent(new Event('change', { bubbles: true })));
         await settle();
-        assert.deepEqual(received, [{ type: 'choose', value: 'm' }]);
+        assert.deepEqual(typed(), [{ type: 'choose', value: 'm', field: 'synthetic:3' }]);
         await show({ fields, focus: { id: 'synthetic:4', kind: 'date', label: 'Day', host: 'accounts.example.test',
-          value: '2026-03-01', inputType: 'date', min: '2026-01-01', max: '2026-12-31' } });
-        const day = document.querySelector('.browser-handoff-field input');
+          value: '2026-03-01', inputType: 'date', min: '2026-01-01', max: '2026-12-31' }, taps: 2 });
+        const day = shadow();
         assert.deepEqual([day.type, day.value, day.min, day.max], ['date', '2026-03-01', '2026-01-01', '2026-12-31']);
+        await act(async () => day.focus());
         await show({ fields, focus: { id: 'synthetic:5', kind: 'code', label: '', host: 'accounts.example.test',
-          value: '', row: true, length: 6, digits: true, masked: true } });
-        const code = document.querySelector('.browser-handoff-field input');
+          value: '', row: true, length: 6, digits: true, masked: true }, taps: 2 });
+        const code = shadow();
+        assert.equal(document.activeElement, code);
         assert.deepEqual(
-          [code.type, ...['inputmode', 'autocomplete', 'maxlength'].map(name => code.getAttribute(name))],
-          ['password', 'numeric', 'one-time-code', null],
+          [code.type, ...['inputmode', 'autocomplete'].map(name => code.getAttribute(name))],
+          ['password', 'numeric', 'one-time-code'],
         );
         assert.equal(document.querySelector('.browser-handoff-field button'), null);
         received.length = 0;
         await write(code, '42');
         await write(code, '428-9137');
         assert.equal(code.value, '428913');
-        assert.deepEqual(received, [{ type: 'code', text: '42' }, { type: 'code', text: '428913' }]);
-        code.focus();
-        await show({ fields, focus: null });
-        await act(async () => { await new Promise(resolve => setTimeout(resolve, 800)); });
-        assert.equal(document.activeElement === document.body, true);
-        assert.equal(document.querySelector('.browser-handoff-field button'), null);
-        await tap(frame, 5, 5);
-        frame = await show({ fields, focus: null });
-        const drag = (type, clientY) => act(async () => frame.dispatchEvent(Object.assign(
-          new Event(type, { bubbles: true }), { touches: [{ clientX: 50, clientY }] },
-        )));
+        assert.deepEqual(received, [
+          { type: 'code', text: '42', field: 'synthetic:5' },
+          { type: 'code', text: '428913', field: 'synthetic:5' },
+        ]);
+        assert.deepEqual(drops, []);
+        await show({ fields, focus: null, taps: 2 });
+        assert.equal(document.activeElement, document.body);
+        assert.equal(document.querySelector('.browser-handoff-field'), null);
+        await act(async () => document.querySelector('[aria-label="Keyboard"]').click());
+        assert.equal(document.activeElement, hidden[2]);
         received.length = 0;
-        await drag('touchstart', 80);
-        await drag('touchmove', 50);
+        hidden[2].value = ' 7';
+        await act(async () => hidden[2].dispatchEvent(new Event('input', { bubbles: true })));
+        hidden[2].value = '';
+        await act(async () => hidden[2].dispatchEvent(new Event('input', { bubbles: true })));
+        await settle();
+        assert.deepEqual(received, [{ type: 'text', text: '7' }, { type: 'key', key: 'Backspace' }]);
+        assert.equal(hidden[2].value, ' ');
+        await show({ fields, focus: null, taps: 3 });
+        assert.equal(document.activeElement, document.body);
+        received.length = 0;
+        await finger(frame, 'pointerdown', 50, 80);
+        await finger(frame, 'pointermove', 50, 50);
+        await finger(frame, 'pointerup', 50, 50);
+        await finger(frame, 'click', 50, 50);
         await settle();
         assert.deepEqual(received, [
           { type: 'mouse', event: 'move', x: 0.5, y: 0.5 },
           { type: 'wheel', deltaX: 0, deltaY: 30 },
         ]);
+        assert.equal(document.activeElement, document.body);
+        assert.equal(screenFocused, 0);
+        assert.equal(screen.hasAttribute('tabindex'), false);
         window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
         await act(async () => root.render(createElement(BrowserHandoff, { key: 'pointer', turnId: 'synthetic-turn' })));
         started = false;
@@ -6534,12 +6673,11 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(document.querySelector('.browser-handoff-field, .browser-handoff-over'), null);
         await show({ fields, focus: size });
         const over = document.querySelector('.browser-handoff-screen select.browser-handoff-over');
-        assert.deepEqual([over.style.left, over.style.top, over.style.width, over.style.height], ['40px', '40px', '20px', '20px']);
         received.length = 0;
         over.value = 'm';
         await act(async () => over.dispatchEvent(new Event('change', { bubbles: true })));
         await settle();
-        assert.deepEqual(received, [{ type: 'choose', value: 'm' }]);
+        assert.deepEqual(received, [{ type: 'choose', value: 'm', field: 'synthetic:3' }]);
       } finally {
         await act(async () => root.unmount());
         dom.window.close();
@@ -10911,7 +11049,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.ok(document.querySelector('.browser-handoff'));
         await act(async () => button('I can’t do this here').click());
         await settle();
-        assert.deepEqual(calls.at(-1), ['/api/handoff-link/decline', { key }]);
+        assert.deepEqual(calls.at(-1), ['/api/browser-handoff/decline', { turnId: 'synthetic-turn' }]);
         assert.equal(document.querySelector('.browser-handoff'), null);
         ended = true;
         await act(async () => root.render(createElement(HandoffLink, { key: 'ended', secret: key })));

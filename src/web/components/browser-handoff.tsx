@@ -100,6 +100,12 @@ export function BrowserHandoff({
   const freshField = useRef(false);
   const typedLast = useRef(false);
   const focusShadow = useRef(false);
+  const opening = useRef(0);
+  const awaited = useRef(false);
+  const clicking = useRef<number | undefined>(undefined);
+  const waiting = useRef<BrowserHandoffPage | undefined>(undefined);
+  const tapsSeen = useRef<number | undefined>(undefined);
+  const handing = useRef<number | undefined>(undefined);
   const press = useRef<{ x: number; y: number; moved: boolean; finger: boolean } | null>(null);
   const fingered = useRef(false);
   const tapped = useRef(false);
@@ -304,11 +310,18 @@ export function BrowserHandoff({
 
   function typeHere() {
     for (const input of sentinels.current.values()) input.disabled = false;
+    if (!holder()) opening.current = performance.now() + 400;
     sentinels.current.get(fieldKind.current)?.focus({ preventScroll: true });
   }
 
   function handShadow() {
     if (!focusShadow.current || !shadow.current) return;
+    window.clearTimeout(handing.current);
+    const wait = opening.current - performance.now();
+    if (wait > 0) {
+      handing.current = window.setTimeout(handShadow, wait);
+      return;
+    }
     focusShadow.current = false;
     shadow.current.focus({ preventScroll: true });
     if (fieldRef.current && picked(fieldRef.current))
@@ -345,8 +358,24 @@ export function BrowserHandoff({
     if (holder()) focusShadow.current = true;
   }
 
+  function clickDone() {
+    window.clearTimeout(clicking.current);
+    clicking.current = undefined;
+    const next = waiting.current;
+    waiting.current = undefined;
+    if (next) report(next);
+  }
+
   function report(next: BrowserHandoffPage) {
+    if (clicking.current !== undefined) {
+      waiting.current = next;
+      return;
+    }
     fields.current = next.fields;
+    if (next.taps !== tapsSeen.current) {
+      tapsSeen.current = next.taps;
+      awaited.current = false;
+    }
     const mark = JSON.stringify([next.focus, next.taps]);
     if (mark === reported.current) return;
     reported.current = mark;
@@ -419,6 +448,9 @@ export function BrowserHandoff({
       if (!held.finger || held.moved || !at) return;
       queue({ type: 'mouse', event: 'down', ...at, button: 'left' });
       queue({ type: 'mouse', event: 'up', ...at, button: 'left' });
+      awaited.current = true;
+      window.clearTimeout(clicking.current);
+      clicking.current = window.setTimeout(clickDone, 350);
       return;
     }
     const far = Math.abs(event.clientX - held.x) + Math.abs(event.clientY - held.y) > 8;
@@ -446,11 +478,17 @@ export function BrowserHandoff({
       shown &&
       onField(fields.current, tapAt.current, { x: 8 / shown.width, y: 8 / shown.height })
     ) {
-      typeHere();
-      focusShadow.current = fieldRef.current !== undefined && !picked(fieldRef.current);
-      handShadow();
+      const current = fieldRef.current;
+      if (awaited.current) typeHere();
+      else if (current && document.activeElement !== shadow.current) {
+        if (picked(current)) opening.current = 0;
+        else typeHere();
+        focusShadow.current = true;
+        handShadow();
+      }
     }
     tapped.current = false;
+    if (clicking.current !== undefined) clickDone();
   }
 
   function release() {
@@ -735,13 +773,21 @@ export function BrowserHandoff({
       setVisibleBottom(view ? view.offsetTop + view.height : window.innerHeight);
     };
     const later = () => window.setTimeout(update, 0);
+    const resized = () => {
+      update();
+      if (!opening.current) return;
+      opening.current = 0;
+      handShadow();
+    };
     update();
-    view?.addEventListener('resize', update);
+    view?.addEventListener('resize', resized);
     view?.addEventListener('scroll', update);
     document.addEventListener('focusin', later);
     document.addEventListener('focusout', later);
     return () => {
-      view?.removeEventListener('resize', update);
+      window.clearTimeout(handing.current);
+      window.clearTimeout(clicking.current);
+      view?.removeEventListener('resize', resized);
       view?.removeEventListener('scroll', update);
       document.removeEventListener('focusin', later);
       document.removeEventListener('focusout', later);

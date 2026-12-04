@@ -6473,6 +6473,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 320 });
       Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 500 });
       HTMLElement.prototype.setPointerCapture = () => {};
+      Object.defineProperty(window, 'visualViewport', { configurable: true,
+        value: Object.assign(new dom.window.EventTarget(), { offsetTop: 0, height: 500 }) });
       URL.createObjectURL = () => 'blob:synthetic-frame-' + Math.random();
       URL.revokeObjectURL = () => {};
       const received = [];
@@ -6529,6 +6531,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       };
       const typed = () => received.filter(input => input.type !== 'mouse');
       const shadow = () => document.querySelector('.browser-handoff-field div > :is(input, textarea, select)');
+      const keyboardUp = () => act(async () => window.visualViewport.dispatchEvent(new Event('resize')));
       const password = { id: 'synthetic:1', kind: 'password', label: 'Password', host: 'accounts.example.test', value: '' };
       const email = { id: 'synthetic:2', kind: 'email', label: 'Email', host: 'accounts.example.test', value: 'owner@example.test' };
       const size = { id: 'synthetic:3', kind: 'select', label: 'Size', host: 'accounts.example.test', value: 's',
@@ -6558,6 +6561,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(document.activeElement, hidden[0]);
         frame = await show({ fields, focus: password, taps: 1 });
         let field = shadow();
+        assert.equal(document.activeElement, hidden[0]);
+        await keyboardUp();
         assert.equal(document.activeElement, field);
         assert.deepEqual([field.type, field.value], ['password', '']);
         assert.match(document.querySelector('.browser-handoff-field').textContent, /accounts\.example\.test/);
@@ -6592,6 +6597,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.deepEqual(received, [{ type: 'key', key: 'Tab', field: 'synthetic:2' }]);
         assert.equal(document.activeElement, field);
         await tap(frame, 50, 50);
+        assert.equal(document.activeElement, hidden[3]);
+        frame = await show({ fields, focus: email, taps: 2 });
         assert.equal(document.activeElement, field);
         assert.deepEqual(drops, []);
         await act(async () => field.blur());
@@ -6600,12 +6607,21 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.deepEqual(drops.splice(0), ['email']);
         await tap(frame, 50, 50);
         assert.equal(document.activeElement, hidden[3]);
-        await settle();
+        frame = await show({ fields, focus: email, taps: 3 });
         field = shadow();
+        assert.equal(document.activeElement, hidden[3]);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)); });
         assert.equal(document.activeElement, field);
         assert.equal(field.value, 'owner@example.test.invalid2');
-        frame = await show({ fields, focus: size, taps: 2 });
+        await finger(frame, 'pointerdown', 50, 50);
+        await finger(frame, 'pointerup', 50, 50);
+        frame = await show({ fields, focus: size, taps: 4 });
+        assert.equal(document.activeElement, field);
+        await finger(frame, 'click', 50, 50);
+        await settle();
         const list = shadow();
+        assert.equal(document.activeElement, list);
+        assert.deepEqual(drops, []);
         assert.deepEqual([list.tagName, list.value, list.options.length], ['SELECT', 's', 2]);
         received.length = 0;
         list.value = 'm';
@@ -6613,12 +6629,12 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await settle();
         assert.deepEqual(typed(), [{ type: 'choose', value: 'm', field: 'synthetic:3' }]);
         await show({ fields, focus: { id: 'synthetic:4', kind: 'date', label: 'Day', host: 'accounts.example.test',
-          value: '2026-03-01', inputType: 'date', min: '2026-01-01', max: '2026-12-31' }, taps: 2 });
+          value: '2026-03-01', inputType: 'date', min: '2026-01-01', max: '2026-12-31' }, taps: 4 });
         const day = shadow();
         assert.deepEqual([day.type, day.value, day.min, day.max], ['date', '2026-03-01', '2026-01-01', '2026-12-31']);
         await act(async () => day.focus());
         await show({ fields, focus: { id: 'synthetic:5', kind: 'code', label: '', host: 'accounts.example.test',
-          value: '', row: true, length: 6, digits: true, masked: true }, taps: 2 });
+          value: '', row: true, length: 6, digits: true, masked: true }, taps: 4 });
         const code = shadow();
         assert.equal(document.activeElement, code);
         assert.deepEqual(
@@ -6635,7 +6651,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           { type: 'code', text: '428913', field: 'synthetic:5' },
         ]);
         assert.deepEqual(drops, []);
-        await show({ fields, focus: null, taps: 2 });
+        await show({ fields, focus: null, taps: 4 });
         assert.equal(document.activeElement, document.body);
         assert.equal(document.querySelector('.browser-handoff-field'), null);
         await act(async () => document.querySelector('[aria-label="Keyboard"]').click());
@@ -6648,7 +6664,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await settle();
         assert.deepEqual(received, [{ type: 'text', text: '7' }, { type: 'key', key: 'Backspace' }]);
         assert.equal(hidden[2].value, ' ');
-        await show({ fields, focus: null, taps: 3 });
+        await show({ fields, focus: null, taps: 5 });
         assert.equal(document.activeElement, document.body);
         received.length = 0;
         await finger(frame, 'pointerdown', 50, 80);

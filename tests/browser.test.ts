@@ -367,13 +367,17 @@ test(
       assert.equal(frameStream.statusCode, 200);
       const frameReader = frameStream.stream()[Symbol.asyncIterator]();
       let frameBytes = Buffer.alloc(0);
-      const readFrame = async () => {
+      const readFrame = async (): Promise<string> => {
         while (frameBytes.length < 4) {
           const { value, done } = await frameReader.next();
           assert.equal(done, false);
           frameBytes = Buffer.concat([frameBytes, Buffer.from(value)]);
         }
         const size = frameBytes.readUInt32BE(0);
+        if (!size) {
+          frameBytes = frameBytes.subarray(4);
+          return readFrame();
+        }
         while (frameBytes.length < size + 4) {
           const { value, done } = await frameReader.next();
           assert.equal(done, false);
@@ -385,6 +389,12 @@ test(
       };
       try {
         assert.equal(await readFrame(), 'first-frame');
+        while (frameBytes.length < 4) {
+          const { value, done } = await frameReader.next();
+          assert.equal(done, false);
+          frameBytes = Buffer.concat([frameBytes, Buffer.from(value)]);
+        }
+        assert.equal(frameBytes.readUInt32BE(0), 0);
         assert.equal(yieldedSecondFrame, false);
         assert.deepEqual((await post('/api/browser-handoff/frame-ack', { view: viewId })).json(), {
           ok: true,
@@ -429,13 +439,17 @@ test(
       assert.equal(reconnectStream.statusCode, 200);
       const reconnectReader = reconnectStream.stream()[Symbol.asyncIterator]();
       let reconnectBytes = Buffer.alloc(0);
-      const readReconnectFrame = async () => {
+      const readReconnectFrame = async (): Promise<string> => {
         while (reconnectBytes.length < 4) {
           const { value, done } = await reconnectReader.next();
           assert.equal(done, false);
           reconnectBytes = Buffer.concat([reconnectBytes, Buffer.from(value)]);
         }
         const size = reconnectBytes.readUInt32BE(0);
+        if (!size) {
+          reconnectBytes = reconnectBytes.subarray(4);
+          return readReconnectFrame();
+        }
         while (reconnectBytes.length < size + 4) {
           const { value, done } = await reconnectReader.next();
           assert.equal(done, false);

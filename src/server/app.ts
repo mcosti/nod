@@ -1340,7 +1340,13 @@ export async function createApp(dependencies: AppDependencies = {}) {
             controller.signal.addEventListener('abort', done, { once: true });
             if (controller.signal.aborted) done();
           });
-        await acknowledge;
+        if (acknowledge) {
+          const nudge = setInterval(() => {
+            if (!controller.signal.aborted && reply.raw.writableLength === 0)
+              reply.raw.write(Buffer.alloc(4));
+          }, 200);
+          await acknowledge.finally(() => clearInterval(nudge));
+        }
         if (controller.signal.aborted) break;
         next = await frames.next();
         if (next.done && !controller.signal.aborted) {

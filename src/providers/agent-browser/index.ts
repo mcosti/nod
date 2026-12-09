@@ -2667,12 +2667,15 @@ export function createAgentBrowserComputer(options: {
             { action: 'wheel', deltaX: input.deltaX, deltaY: input.deltaY },
             signal,
           );
-        if (input.type === 'text')
+        if (input.type === 'text') {
+          const before = state.coding ? await devtools?.typedCode() : undefined;
+          if (before !== undefined && remember(state, before + input.text)) await saveState(state);
           await requestDaemon(
             socket,
             { action: 'keyboard', subaction: 'type', text: input.text },
             signal,
           );
+        }
         if (input.type === 'key')
           await requestDaemon(socket, { action: 'press', key: input.key }, signal);
         if (input.type !== 'mouse' || input.event === 'up') {

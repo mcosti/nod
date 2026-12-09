@@ -3888,6 +3888,22 @@ describe('native browser controls', { concurrency: 3 }, () => {
           [await echoed('517602'), await echoed('5176'), await echoed('517')],
           [false, true, true],
         );
+        await visit('/code/autofill/', 1);
+        await focusOn(0, (field) => field.kind === 'code');
+        await computer.control!('fields', { type: 'text', text: '602517' });
+        await settled(
+          async () =>
+            (
+              await existingDaemonCommand(socketPath, {
+                action: 'evaluate',
+                script: "document.getElementById('code')?.textContent",
+              })
+            ).result === '602517',
+        );
+        assert.match(
+          (await computer.act('fields', { action: 'snapshot' })).text,
+          /^(?![^]*602517)[^]*\[redacted\]/,
+        );
         await visit('/code/notcode/', 25);
         for (const [index, label] of [
           [9, 'Adults'],

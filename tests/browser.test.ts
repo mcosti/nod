@@ -70,6 +70,7 @@ import { ownerBrowserCommand, stagedLoginBrowser } from './login-fixture.ts';
 import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 import { accessCookie, accessKey } from '../src/server/access.ts';
 import { withFailureLog } from '../src/ports/failure-log.ts';
+import { backFromEmpty, movedOn, shadowEdit } from '../src/web/lib/browser-handoff.ts';
 
 // Shared helpers
 
@@ -2959,6 +2960,29 @@ test('a frame whose page read fails does not hide the focused field in the other
     await inspector.close();
     dom.window.close();
   }
+});
+
+test('the phone field never sends Enter from pasted text, deletes one character per Backspace and hides masked codes', () => {
+  assert.deepEqual(shadowEdit('', 'first\nsecond'), [
+    { type: 'text', text: 'first' },
+    { type: 'key', key: 'Shift+Enter' },
+    { type: 'text', text: 'second' },
+  ]);
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+  assert.deepEqual(shadowEdit(`hi ${family}`, 'hi '), [{ type: 'key', key: 'Backspace' }]);
+  const code = { kind: 'code' as const, label: 'Code', masked: true };
+  const name = { kind: 'text' as const, label: 'Name' };
+  assert.equal(movedOn(undefined, code, name, '428913').value, '••••••');
+  assert.deepEqual(
+    backFromEmpty({
+      id: 'synthetic:1',
+      kind: 'password',
+      label: 'Password',
+      host: 'example.test',
+      value: '',
+    }),
+    { type: 'key', key: 'Backspace' },
+  );
 });
 
 test('a list or date choice from the handoff reaches only the field that still has the focus', async () => {

@@ -3,7 +3,7 @@ import type { BrowserHandoffField, BrowserHandoffInput } from '../../shared/brow
 type Kind = BrowserHandoffField['kind'];
 export type KeyboardKind = Exclude<Kind, 'select' | 'date'>;
 export type MovedFrom = { label: string; value: string; row: boolean };
-type Named = Pick<BrowserHandoffField, 'kind' | 'label'>;
+type Named = Pick<BrowserHandoffField, 'kind' | 'label' | 'masked'>;
 
 export const keyboards: Record<
   KeyboardKind,
@@ -38,11 +38,21 @@ export function controlFor(field: BrowserHandoffField) {
   return field.multiline ? 'multiline' : field.kind;
 }
 
+const segments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+// One Backspace on the page removes one character as a reader sees it.
+// So edits count those, not code points: a family emoji is one Backspace.
+export function graphemes(text: string) {
+  return Array.from(segments.segment(text), (part) => part.segment);
+}
+
+// A line break inside the text is Shift+Enter.
+// A bare Enter would send a chat message or a form halfway through a pasted text.
 export function keystrokes(text: string): BrowserHandoffInput[] {
   return text
     .split('\n')
     .flatMap((line, index) => [
-      ...(index ? [{ type: 'key', key: 'Enter' } as const] : []),
+      ...(index ? [{ type: 'key', key: 'Shift+Enter' } as const] : []),
       ...(line.match(/[\s\S]{1,2000}/gu) ?? []).map(
         (piece) => ({ type: 'text', text: piece }) as const,
       ),
@@ -61,8 +71,8 @@ export function shadowEdit(
   replace = true,
 ): BrowserHandoffInput[] {
   if (after === before) return [];
-  const old = Array.from(before);
-  const now = Array.from(after);
+  const old = graphemes(before);
+  const now = graphemes(after);
   let same = 0;
   while (same < old.length && same < now.length && old[same] === now[same]) same++;
   const gone = old.length - same;
@@ -86,7 +96,8 @@ export function movedOn(
   next: Named,
   value: string,
 ): MovedFrom {
-  const shown = left.kind === 'password' ? '•'.repeat(Math.min(value.length, 12)) : value;
+  const hidden = left.kind === 'password' || (left.kind === 'code' && left.masked);
+  const shown = hidden ? '•'.repeat(Math.min(value.length, 12)) : value;
   if (!sameRow(left, next))
     return { label: left.label || 'Previous field', value: shown, row: false };
   return {
@@ -106,7 +117,7 @@ export function codeInput(value: string, length = 12) {
 export function backFromEmpty(
   field: BrowserHandoffField | undefined,
 ): BrowserHandoffInput | undefined {
-  if (!field || field.kind === 'password' || field.row) return undefined;
+  if (!field || field.row) return undefined;
   return { type: 'key', key: 'Backspace' };
 }
 

@@ -653,6 +653,7 @@ export function createBridgeComputer(options: {
     id: string,
     signal: AbortSignal,
     screen?: BrowserViewScreen,
+    pickers?: boolean,
   ): AsyncGenerator<BrowserViewFrame> {
     const threadId = threadIdentity(id);
     await options.ready?.(signal);
@@ -670,6 +671,7 @@ export function createBridgeComputer(options: {
       id: randomUUID(),
       namespace: options.namespace,
       ...(screen ? { screen } : {}),
+      ...(pickers ? { pickers: true as const } : {}),
     });
     const child = options.launch({ method: 'view', threadId });
     let closed = false;

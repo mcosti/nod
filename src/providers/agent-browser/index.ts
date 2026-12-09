@@ -68,6 +68,8 @@ interface BrowserState {
   layout?: BrowserViewScreen;
   picker?: string;
   aim?: { field: string; at?: string };
+  skipUp?: boolean;
+  layoutUnsure?: boolean;
   taps?: number;
   privateDocument?: string;
   sealedDocument?: string;
@@ -1358,7 +1360,7 @@ export function createAgentBrowserComputer(options: {
     return serialize(state, async () => {
       if (state.injecting) throw new BrowserLockedError();
       signal?.throwIfAborted();
-      if (!input.handoff && state.layout) await layOut(state, undefined, signal);
+      if (!input.handoff) await leaveHandoffLayout(state, signal);
       if (input.action === 'open') {
         const url = browserUrl(input.url ?? '');
         if (state.closing || disposed) throw new BrowserLockedError();
@@ -2505,20 +2507,29 @@ export function createAgentBrowserComputer(options: {
     if (
       !viewport ||
       !state.socket ||
-      (layout?.width === state.layout?.width && layout?.height === state.layout?.height)
+      (!state.layoutUnsure &&
+        layout?.width === state.layout?.width &&
+        layout?.height === state.layout?.height)
     )
       return;
-    const before = state.layout;
     state.layout = layout;
     state.pageSize = undefined;
+    // A failed or cancelled resize may still have reached Chromium.
+    // So the next layout is sent even when it looks unchanged.
+    state.layoutUnsure = true;
     try {
       await fitViewport(state, state.socket, signal);
-    } catch (error) {
-      state.layout = before;
-      throw error;
+      state.layoutUnsure = false;
     } finally {
       for (const moved of state.views ?? []) moved();
     }
+  }
+
+  // Pi works at the configured size. Views still open keep showing the page.
+  // Only a view opened after this sets a phone layout again.
+  async function leaveHandoffLayout(state: BrowserState, signal?: AbortSignal) {
+    state.screens?.clear();
+    if (state.layout || state.layoutUnsure) await layOut(state, undefined, signal);
   }
 
   function viewedLayout(state: BrowserState, signal?: AbortSignal) {
@@ -2609,6 +2620,22 @@ export function createAgentBrowserComputer(options: {
           }
           return;
         }
+        if (input.type === 'mouse' && input.event === 'up' && state.skipUp) {
+          delete state.skipUp;
+          return;
+        }
+        const shownAt = state.layout ?? viewport;
+        if (
+          input.type === 'mouse' &&
+          input.event === 'down' &&
+          input.size &&
+          shownAt &&
+          Math.abs(input.size[0] * shownAt.height - input.size[1] * shownAt.width) >
+            input.size[0] * shownAt.height * 0.02
+        ) {
+          state.skipUp = true;
+          return poke();
+        }
         if (input.type === 'mouse') {
           const [width, height] = (state.pageSize ??= z
             .tuple([z.number().positive(), z.number().positive()])
@@ -2652,7 +2679,17 @@ export function createAgentBrowserComputer(options: {
           poke();
         }
         if (input.type !== 'text' && input.type !== 'key') return;
-        if (aimed) state.aim = { field: aimed, at: await devtools!.held() };
+        const at = aimed && (await devtools!.held());
+        if (
+          aimed &&
+          at &&
+          at !== aimed &&
+          input.type === 'key' &&
+          /^(Shift\+)?(Tab|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(input.key) &&
+          at.split(':')[0] === aimed.split(':')[0]
+        )
+          state.aim = { field: aimed, at };
+        else if (!(at && state.aim?.field === aimed && state.aim.at === at)) delete state.aim;
         const read = z
           .tuple([z.string(), z.string(), z.number().nullable()])
           .nullable()
@@ -2701,7 +2738,7 @@ export function createAgentBrowserComputer(options: {
     return { origin: typed.origin, username: account?.value ?? '', password: typed.value };
   }
 
-  async function typing(state: BrowserState, signal: AbortSignal) {
+  async function typing(state: BrowserState, signal: AbortSignal, pickers: boolean) {
     return serialize(state, async () => {
       if (state.injecting || (await privateDocumentOpen(state, signal))) return undefined;
       const devtools = await inspector(state, signal);
@@ -2709,8 +2746,11 @@ export function createAgentBrowserComputer(options: {
         const page = await devtools.typing([...state.secrets]);
         const field = page?.focus;
         const picker = field?.kind === 'select' || field?.kind === 'date' ? field.id : undefined;
-        if (picker && picker !== state.picker) await devtools.closePicker();
-        state.picker = picker;
+        // Only a view that offers its own list and date pickers closes the page's.
+        if (pickers) {
+          if (picker && picker !== state.picker) await devtools.closePicker();
+          state.picker = picker;
+        }
         return page && state.taps ? { ...page, taps: state.taps } : page;
       } finally {
         devtools.close();
@@ -2722,6 +2762,7 @@ export function createAgentBrowserComputer(options: {
     id: string,
     signal: AbortSignal,
     screen?: BrowserViewScreen,
+    pickers?: boolean,
   ): AsyncGenerator<BrowserViewFrame> {
     const state = await liveBrowser(id, signal);
     if (!state?.started) throw new Error('Open a page in this task browser first.');
@@ -2774,27 +2815,28 @@ export function createAgentBrowserComputer(options: {
       return current;
     };
     const viewer = {};
-    (state.screens ??= new Map()).set(viewer, screen);
-    await viewedLayout(state, signal).catch(() => {});
-    let socket: WebSocket | undefined = connectStream();
-    const rebindStream = async () => {
-      const previous = socket;
-      socket = undefined;
-      latest = undefined;
-      image = undefined;
-      if (previous && previous.readyState !== WebSocket.CLOSED) {
-        await new Promise<void>((resolve) => {
-          previous.addEventListener('close', () => resolve(), { once: true });
-          previous.close();
-        });
-      }
-      if (!open || signal.aborted) return;
-      socket = connectStream();
-    };
+    let socket: WebSocket | undefined;
     signal.addEventListener('abort', stop, { once: true });
+    (state.screens ??= new Map()).set(viewer, screen);
     (state.views ??= new Set()).add(moved);
     try {
-      while (open) {
+      await viewedLayout(state, signal).catch(() => {});
+      if (open && !signal.aborted) socket = connectStream();
+      const rebindStream = async () => {
+        const previous = socket;
+        socket = undefined;
+        latest = undefined;
+        image = undefined;
+        if (previous && previous.readyState !== WebSocket.CLOSED) {
+          await new Promise<void>((resolve) => {
+            previous.addEventListener('close', () => resolve(), { once: true });
+            previous.close();
+          });
+        }
+        if (!open || signal.aborted) return;
+        socket = connectStream();
+      };
+      while (open && !signal.aborted) {
         const frame = latest;
         latest = undefined;
         const settling = Date.now() - (state.moved ?? 0) < 1000;
@@ -2825,7 +2867,7 @@ export function createAgentBrowserComputer(options: {
             await rebindStream();
             continue;
           }
-          if (sent) page = (await typing(state, signal)) ?? page;
+          if (sent) page = (await typing(state, signal, Boolean(pickers))) ?? page;
         }
         if (frame) {
           image = Buffer.from(frame.data, 'base64');

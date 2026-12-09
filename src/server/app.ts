@@ -1269,12 +1269,14 @@ export async function createApp(dependencies: AppDependencies = {}) {
       view: viewId,
       width,
       height,
+      pickers,
     } = z
       .object({
         turnId: z.uuid(),
         view: z.string().min(1).max(120).optional(),
         width: browserHandoffScreen.shape.width.optional(),
         height: browserHandoffScreen.shape.height.optional(),
+        pickers: z.literal('1').optional(),
       })
       .parse(request.query);
     const screen = width && height ? { width, height } : undefined;
@@ -1282,7 +1284,8 @@ export async function createApp(dependencies: AppDependencies = {}) {
     if (!browserId) return reply.code(423).send({ error: handoffClosed });
     const controller = new AbortController();
     reply.raw.on('close', () => controller.abort());
-    const open = () => view(browserId, controller.signal, screen)[Symbol.asyncIterator]();
+    const open = () =>
+      view(browserId, controller.signal, screen, pickers === '1')[Symbol.asyncIterator]();
     let frames = open();
     let closed = false;
     let timedOut = false;

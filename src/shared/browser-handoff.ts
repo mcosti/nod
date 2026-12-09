@@ -11,6 +11,7 @@ export const browserHandoffInput = z.discriminatedUnion('type', [
       x: fraction,
       y: fraction,
       button: z.enum(['left', 'middle', 'right']).optional(),
+      size: z.tuple([z.number().int().positive(), z.number().int().positive()]).optional(),
     })
     .strict(),
   z

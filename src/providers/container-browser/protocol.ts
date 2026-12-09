@@ -196,6 +196,7 @@ export const browserRequest = z.discriminatedUnion('method', [
       method: z.literal('view'),
       threadId: thread,
       screen: browserHandoffScreen.optional(),
+      pickers: z.literal(true).optional(),
     })
     .strict(),
   z

@@ -90,7 +90,9 @@ test(
   { skip: !process.env.TEST_DATABASE_URL, timeout: 15_000 },
   async (t) => {
     const schema = `test_browser_api_${randomUUID().replaceAll('-', '')}`;
-    const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    const admin = new pg.Pool({
+      connectionString: process.env.TEST_DATABASE_URL,
+    });
     await admin.query(`CREATE SCHEMA ${schema}`);
     const url = new URL(process.env.TEST_DATABASE_URL!);
     url.searchParams.set('options', `-c search_path=${schema}`);
@@ -113,7 +115,11 @@ test(
     let fail = false;
     let pageShown = true;
     let onView:
-      | ((signal: AbortSignal, screen?: BrowserViewScreen) => AsyncGenerator<BrowserViewFrame>)
+      | ((
+          signal: AbortSignal,
+          screen?: BrowserViewScreen,
+          pickers?: boolean,
+        ) => AsyncGenerator<BrowserViewFrame>)
       | undefined;
     let onCapture: (() => Promise<void>) | undefined;
     const captures: string[] = [];
@@ -133,7 +139,9 @@ test(
         screenshot: async (id) => {
           captures.push(id!);
           if (locked)
-            throw Object.assign(new Error('Screen hidden during sign-in.'), { statusCode: 423 });
+            throw Object.assign(new Error('Screen hidden during sign-in.'), {
+              statusCode: 423,
+            });
           if (fail) throw new Error('synthetic-private-provider-detail');
           await onCapture?.();
           return Buffer.from('synthetic-public-browser-frame');
@@ -155,10 +163,10 @@ test(
           typedLoginReads.push([id, since]);
           return typedLogin;
         },
-        view: async function* (_id, signal, screen) {
+        view: async function* (_id, signal, screen, pickers) {
           if (!pageShown) return;
           if (onView) {
-            yield* onView(signal, screen);
+            yield* onView(signal, screen, pickers);
             return;
           }
           yield { image: Buffer.from('synthetic-live-frame') };
@@ -233,7 +241,9 @@ test(
       assert.equal(failed.statusCode, 500);
       assert.equal(failed.body.includes('synthetic-private-provider-detail'), false);
       const nextTurnId = await insertTurn(next.id, ownerId, 'Next browser');
-      assert.deepEqual((await request('/api/browser')).json(), { currentBrowser: null });
+      assert.deepEqual((await request('/api/browser')).json(), {
+        currentBrowser: null,
+      });
       await db.pool.query(
         "INSERT INTO turn_events(id,turn_id,type,summary) VALUES($1,$2,'tool_complete','browser')",
         [randomUUID(), turnId],
@@ -242,7 +252,9 @@ test(
         "INSERT INTO turn_events(id,turn_id,type,summary) VALUES($1,$2,'tool_complete','browser')",
         [randomUUID(), foreignTurnId],
       );
-      assert.deepEqual((await request('/api/browser')).json(), { currentBrowser: null });
+      assert.deepEqual((await request('/api/browser')).json(), {
+        currentBrowser: null,
+      });
       await db.pool.query(
         "INSERT INTO turn_events(id,turn_id,type,summary) VALUES($1,$2,'tool_complete','browser')",
         [randomUUID(), nextTurnId],
@@ -251,10 +263,21 @@ test(
       assert.equal(fallback.currentBrowser.browserId, next.id);
 
       fail = false;
-      const click = { type: 'mouse', event: 'down', x: 0.5, y: 0.25, button: 'left' };
+      const click = {
+        type: 'mouse',
+        event: 'down',
+        x: 0.5,
+        y: 0.25,
+        button: 'left',
+      };
       const frames: Buffer[] = [];
       const post = (url: string, payload: object) =>
-        app.inject({ method: 'POST', url, payload: { turnId: nextTurnId, ...payload }, headers });
+        app.inject({
+          method: 'POST',
+          url,
+          payload: { turnId: nextTurnId, ...payload },
+          headers,
+        });
       const handoff = async (input: unknown = click) => {
         const controller = new AbortController();
         const stream = await app.inject({
@@ -297,9 +320,14 @@ test(
         [next.id, click],
         [next.id, { action: 'back', handoff: true }],
       ]);
-      const copied = await post('/api/browser-handoff', { inputs: [{ type: 'copy' }] });
+      const copied = await post('/api/browser-handoff', {
+        inputs: [{ type: 'copy' }],
+      });
       assert.equal(copied.statusCode, 200);
-      assert.deepEqual(copied.json(), { ok: true, copiedText: 'Synthetic selected text' });
+      assert.deepEqual(copied.json(), {
+        ok: true,
+        copiedText: 'Synthetic selected text',
+      });
       assert.deepEqual(controls.pop(), [next.id, { type: 'copy' }]);
       copyResponses = ['Synthetic selected text', undefined];
       const unselected = await post('/api/browser-handoff', {
@@ -324,8 +352,8 @@ test(
         },
       };
       const viewScreens: unknown[] = [];
-      onView = async function* (signal, screen) {
-        viewScreens.push(screen);
+      onView = async function* (signal, screen, pickers) {
+        viewScreens.push(screen, pickers);
         try {
           yield {
             image: Buffer.from('first-frame'),
@@ -334,7 +362,10 @@ test(
           };
           yieldedSecondFrame = true;
           yield { image: Buffer.from('second-frame'), page: handoffPage };
-          yield { image: Buffer.from('third-frame'), page: { ...handoffPage, focus: null } };
+          yield {
+            image: Buffer.from('third-frame'),
+            page: { ...handoffPage, focus: null },
+          };
           await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
         } finally {
           oldViewClosed.resolve();
@@ -343,7 +374,7 @@ test(
       const oldViewClosed = deferred();
       const frameController = new AbortController();
       const frameStream = await app.inject({
-        url: `/api/browser-handoff/stream?turnId=${nextTurnId}&view=${viewId}&width=390&height=700`,
+        url: `/api/browser-handoff/stream?turnId=${nextTurnId}&view=${viewId}&pickers=1&width=390&height=700`,
         headers,
         payloadAsStream: true,
         signal: frameController.signal,
@@ -379,7 +410,7 @@ test(
         assert.equal(heartbeat.done, false);
         assert.deepEqual(Buffer.from(heartbeat.value), Buffer.alloc(4));
         assert.equal(yieldedSecondFrame, false);
-        assert.deepEqual(viewScreens, [{ width: 390, height: 700 }]);
+        assert.deepEqual(viewScreens, [{ width: 390, height: 700 }, true]);
         assert.deepEqual((await post('/api/browser-handoff/frame-ack', { view: viewId })).json(), {
           ok: true,
           origin: 'https://accounts.example.test',
@@ -453,7 +484,11 @@ test(
         );
         assert.equal(yieldedReconnectFrame, false);
         assert.equal(
-          (await post('/api/browser-handoff/frame-ack', { view: reconnectViewId })).statusCode,
+          (
+            await post('/api/browser-handoff/frame-ack', {
+              view: reconnectViewId,
+            })
+          ).statusCode,
           200,
         );
         assert.equal(await readReconnectFrame(), 'reconnected-second-frame');
@@ -469,7 +504,9 @@ test(
         copyStarted.resolve();
         await copyRelease.promise;
       };
-      const closingCopy = post('/api/browser-handoff', { inputs: [{ type: 'copy' }] });
+      const closingCopy = post('/api/browser-handoff', {
+        inputs: [{ type: 'copy' }],
+      });
       await copyStarted.promise;
       await db.pool.query("UPDATE turns SET status='succeeded' WHERE id=$1", [nextTurnId]);
       copyRelease.resolve();
@@ -500,12 +537,22 @@ test(
         [backgroundId, ownerId, next.id],
       );
       assert.equal(
-        (await post('/api/browser-handoff', { turnId: backgroundId, inputs: [click] })).statusCode,
+        (
+          await post('/api/browser-handoff', {
+            turnId: backgroundId,
+            inputs: [click],
+          })
+        ).statusCode,
         200,
       );
       assert.deepEqual(controls.pop(), [backgroundId, click]);
       assert.equal(
-        (await post('/api/browser-handoff', { turnId: foreignTurnId, inputs: [click] })).statusCode,
+        (
+          await post('/api/browser-handoff', {
+            turnId: foreignTurnId,
+            inputs: [click],
+          })
+        ).statusCode,
         423,
       );
       const foreignCopy = await post('/api/browser-handoff', {
@@ -519,7 +566,12 @@ test(
         [randomUUID(), ownerId, next.id, backgroundId],
       );
       assert.equal(
-        (await post('/api/browser-handoff', { turnId: backgroundId, inputs: [click] })).statusCode,
+        (
+          await post('/api/browser-handoff', {
+            turnId: backgroundId,
+            inputs: [click],
+          })
+        ).statusCode,
         423,
       );
       assert.equal(controls.length, 6);
@@ -678,9 +730,15 @@ test(
 function syntheticComputer(): Computer & { canCheckpoint?: () => boolean } {
   return {
     ...fakeComputer({
-      act: async () => ({ text: 'Synthetic page', url: 'https://example.test/' }),
+      act: async () => ({
+        text: 'Synthetic page',
+        url: 'https://example.test/',
+      }),
       injectCredentials: async () => ({ status: 'submitted' }),
-      currentPage: async () => ({ origin: 'https://example.test', url: 'https://example.test/' }),
+      currentPage: async () => ({
+        origin: 'https://example.test',
+        url: 'https://example.test/',
+      }),
     }),
     canCheckpoint: () => true,
   };
@@ -802,7 +860,12 @@ for (const kind of ['login', 'card'] as const)
       await rejected;
       assert.equal(submissions, 0);
       await assert.rejects(computer.act('task', { action: 'snapshot' }), /unavailable/);
-      assert.ok(await computer.act('task', { action: 'open', url: 'https://example.com/reopen' }));
+      assert.ok(
+        await computer.act('task', {
+          action: 'open',
+          url: 'https://example.com/reopen',
+        }),
+      );
     } finally {
       release.resolve();
       await rejected;
@@ -833,7 +896,11 @@ test('quiesce refuses a pending request without aborting or querying its browser
     disposals++;
   };
   const f = await workerFixture(() => computer);
-  const active = f.request({ method: 'act', threadId: 'task', input: { action: 'snapshot' } });
+  const active = f.request({
+    method: 'act',
+    threadId: 'task',
+    input: { action: 'snapshot' },
+  });
   try {
     await entered.promise;
     assert.equal(result(await f.request({ method: 'quiesce' })), false);
@@ -1022,7 +1089,11 @@ test('browser files larger than one protocol message stream through the bridge b
   const uploaded: Buffer[] = [];
   const bridge = await harness({
     computer: fakeComputer({
-      download: async () => ({ bytes: file, name: 'export.zip', mimeType: 'application/zip' }),
+      download: async () => ({
+        bytes: file,
+        name: 'export.zip',
+        mimeType: 'application/zip',
+      }),
       upload: async (_id, input) => {
         uploaded.push(Buffer.from(input.bytes));
         return { text: 'Uploaded', url: 'https://example.test/' };
@@ -1054,7 +1125,10 @@ for (const action of ['snapshot', 'click'] as const)
     const computer = bridge.client('/synthetic/observation-failure');
     const upstreamError = 'Snapshot timeout with synthetic-private-upstream-value';
     try {
-      await computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login' });
+      await computer.act('fixture', {
+        action: 'open',
+        url: 'https://1.1.1.1/login',
+      });
       const page = browser.page();
       page.input.value = 'synthetic@example.test';
       page.next.disabled = false;
@@ -1103,15 +1177,34 @@ test('a card goes only into the approved fields on the approved sites and stays 
   let url = 'about:blank';
   let maskedShot: boolean | undefined;
   let snapshots = 0;
-  const autocomplete: Record<string, string> = { '@e4': 'cc-number', '@e5': 'cc-csc' };
+  const autocomplete: Record<string, string> = {
+    '@e4': 'cc-number',
+    '@e5': 'cc-csc',
+  };
   const model: DevtoolsModel = {
     document: 'loader-0',
     frames: [
       { id: 'main', session: 'page', origin: 'https://1.1.1.1' },
-      { id: 'pay', session: 'pay-session', origin: 'https://pay.fixture.test', parent: 'page' },
-      { id: 'ads', session: 'ads-session', origin: 'https://ads.fixture.test', parent: 'page' },
+      {
+        id: 'pay',
+        session: 'pay-session',
+        origin: 'https://pay.fixture.test',
+        parent: 'page',
+      },
+      {
+        id: 'ads',
+        session: 'ads-session',
+        origin: 'https://ads.fixture.test',
+        parent: 'page',
+      },
     ],
-    frameOf: { '@e3': 'main', '#expiry': 'main', '@e4': 'pay', '@e5': 'pay', '@e9': 'ads' },
+    frameOf: {
+      '@e3': 'main',
+      '#expiry': 'main',
+      '@e4': 'pay',
+      '@e5': 'pay',
+      '@e9': 'ads',
+    },
     values: new Map(),
     text: 'Checkout\nTotal €43.20, order 737-12',
   };
@@ -1163,7 +1256,11 @@ test('a card goes only into the approved fields on the approved sites and stays 
           ].join('\n'),
         };
       }
-      return { stdout: JSON.stringify({ success: true, data }), stderr: '', exitCode: 0 };
+      return {
+        stdout: JSON.stringify({ success: true, data }),
+        stderr: '',
+        exitCode: 0,
+      };
     },
   });
   const card = {
@@ -1173,7 +1270,12 @@ test('a card goes only into the approved fields on the approved sites and stays 
     cardholder: 'Synthetic Cardholder',
     securityCode: '737',
   };
-  const fields = { number: '@e4', expiry: '#expiry', securityCode: '@e5', name: '@e3' };
+  const fields = {
+    number: '@e4',
+    expiry: '#expiry',
+    securityCode: '@e5',
+    name: '@e3',
+  };
   const destinations = {
     number: 'https://pay.fixture.test',
     expiry: 'https://1.1.1.1',
@@ -1181,7 +1283,10 @@ test('a card goes only into the approved fields on the approved sites and stays 
     name: 'https://1.1.1.1',
   };
   try {
-    await computer.act('shop', { action: 'open', url: 'https://1.1.1.1/checkout' });
+    await computer.act('shop', {
+      action: 'open',
+      url: 'https://1.1.1.1/checkout',
+    });
     const found = await computer.cardDestinations('shop', fields);
     assert.deepEqual(found, { document: model.document, destinations });
     assert.equal(model.focused, undefined);
@@ -1191,7 +1296,12 @@ test('a card goes only into the approved fields on the approved sites and stays 
     );
     assert.equal(maskedShot, true);
     assert.equal(model.masked, false);
-    let entry: Parameters<Computer['fillCard']>[0] = { threadId: 'shop', fields, card, ...found };
+    let entry: Parameters<Computer['fillCard']>[0] = {
+      threadId: 'shop',
+      fields,
+      card,
+      ...found,
+    };
     await assert.rejects(
       computer.fillCard({ ...entry, document: 'loader-old' }),
       /checkout page changed/,
@@ -1222,24 +1332,40 @@ test('a card goes only into the approved fields on the approved sites and stays 
       /scripts are paused/,
     );
     await computer.act('shop', { action: 'press', key: 'Control+c' });
-    await computer.act('shop', { action: 'fill', selector: '#notes', text: 'x' });
+    await computer.act('shop', {
+      action: 'fill',
+      selector: '#notes',
+      text: 'x',
+    });
     assert.ok(await computer.screenshot('shop'));
     assert.ok(await computer.checkoutImage('shop'));
-    await computer.act('shop', { action: 'open', url: 'https://1.1.1.1/checkout' });
+    await computer.act('shop', {
+      action: 'open',
+      url: 'https://1.1.1.1/checkout',
+    });
     const extra = await computer.cardDestinations('shop', fields);
     await assert.rejects(
       computer.fillCard({
         ...entry,
         ...extra,
         submitSelector: '@e9',
-        destinations: { ...extra.destinations, expiryYear: 'https://ads.fixture.test' },
+        destinations: {
+          ...extra.destinations,
+          expiryYear: 'https://ads.fixture.test',
+        },
       }),
       /submit control is not on this page/,
     );
     assert.equal(model.values.get('@e9'), undefined);
-    await computer.act('shop', { action: 'open', url: 'https://1.1.1.1/thanks' });
+    await computer.act('shop', {
+      action: 'open',
+      url: 'https://1.1.1.1/thanks',
+    });
     assert.ok(await computer.screenshot('shop'));
-    await computer.act('shop', { action: 'open', url: 'https://1.1.1.1/checkout' });
+    await computer.act('shop', {
+      action: 'open',
+      url: 'https://1.1.1.1/checkout',
+    });
     model.steal = { after: 4, field: '@e9' };
     const stolen = await computer.cardDestinations('shop', fields);
     await assert.rejects(
@@ -1250,7 +1376,10 @@ test('a card goes only into the approved fields on the approved sites and stays 
     assert.equal(model.values.get('@e9'), undefined);
     await assert.rejects(computer.act('shop', { action: 'snapshot' }));
     model.steal = undefined;
-    await computer.act('shop', { action: 'open', url: 'https://1.1.1.1/checkout' });
+    await computer.act('shop', {
+      action: 'open',
+      url: 'https://1.1.1.1/checkout',
+    });
     assert.match(
       (
         await computer.act('shop', {
@@ -1267,7 +1396,10 @@ test('a card goes only into the approved fields on the approved sites and stays 
     await computer.fillCard({ ...entry, ...fresh });
     assert.equal(model.values.get('@e4'), card.cardNumber);
     assert.doesNotMatch((await computer.act('shop', { action: 'snapshot' })).text, /4242/);
-    await computer.act('shop', { action: 'open', url: 'https://1.1.1.1/checkout' });
+    await computer.act('shop', {
+      action: 'open',
+      url: 'https://1.1.1.1/checkout',
+    });
     const priced = await computer.cardDestinations('shop', fields);
     const submitted = clicks;
     model.text = 'Checkout\nTotal €49.90 with card surcharge, order 737-12';
@@ -1276,7 +1408,10 @@ test('a card goes only into the approved fields on the approved sites and stays 
       (error: unknown) =>
         error instanceof BrowserActionError && error.code === 'browser_card_total',
     );
-    await computer.act('shop', { action: 'open', url: 'https://1.1.1.1/checkout' });
+    await computer.act('shop', {
+      action: 'open',
+      url: 'https://1.1.1.1/checkout',
+    });
     let reads = 0;
     model.text = () => (++reads < 3 ? 'Checkout\nTotal €39.90' : 'Checkout\nTotal €49.90');
     const delayed = await computer.cardDestinations('shop', fields);
@@ -1288,7 +1423,10 @@ test('a card goes only into the approved fields on the approved sites and stays 
     assert.equal(reads, 3);
     assert.equal(clicks, submitted);
     model.text = undefined;
-    await computer.act('shop', { action: 'open', url: 'https://1.1.1.1/checkout' });
+    await computer.act('shop', {
+      action: 'open',
+      url: 'https://1.1.1.1/checkout',
+    });
     await assert.rejects(
       computer.cardDestinations('shop', fields),
       (error: unknown) =>
@@ -1304,7 +1442,10 @@ test('a card goes only into the approved fields on the approved sites and stays 
 test('discarding a task closes only its tab and throwaway data, and the owner profile stays', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nod-browser-discard-'));
   const fixture = stagedLoginBrowser();
-  const computer = createBrowserFixture({ dataRoot: directory, run: fixture.run });
+  const computer = createBrowserFixture({
+    dataRoot: directory,
+    run: fixture.run,
+  });
   const runtime = join(directory, 'runtime');
   try {
     for (const dir of ['profiles/owner', 'downloads/old']) {
@@ -1314,7 +1455,10 @@ test('discarding a task closes only its tab and throwaway data, and the owner pr
     for (const screen of ['screen-old.png', 'screen-old.capture.png', 'screen-other.png'])
       await writeFile(join(runtime, screen), 'synthetic');
     await computer.act('old', { action: 'open', url: 'https://1.1.1.1/login' });
-    await computer.act('other', { action: 'open', url: 'https://1.1.1.1/login' });
+    await computer.act('other', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
     await computer.discard!('old');
     await assert.rejects(
       computer.act('old', { action: 'open', url: 'https://1.1.1.1/login' }),
@@ -1336,7 +1480,12 @@ test('discarding a task closes only its tab and throwaway data, and the owner pr
     await computer.clear!('other');
     assert.deepEqual(await readdir(join(runtime, 'profiles')), ['owner']);
     assert.equal(
-      (await computer.act('other', { action: 'open', url: 'https://1.1.1.1/login' })).url,
+      (
+        await computer.act('other', {
+          action: 'open',
+          url: 'https://1.1.1.1/login',
+        })
+      ).url,
       'https://1.1.1.1/login',
     );
   } finally {
@@ -1463,9 +1612,15 @@ test('a browser that stops answering is restarted once running steps finish, nev
         buffer = buffer.subarray(offset + 4 + length);
         if (opcode === 8) return void socket.end();
         if (opcode !== 1) continue;
-        const message = JSON.parse(payload.toString()) as { id: number; method: string };
+        const message = JSON.parse(payload.toString()) as {
+          id: number;
+          method: string;
+        };
         if (message.method === 'Target.getTargets' && cdpHung) {
-          send({ id: message.id, error: { message: 'Target.getTargets failed' } });
+          send({
+            id: message.id,
+            error: { message: 'Target.getTargets failed' },
+          });
           continue;
         }
         if (message.method === 'Target.createTarget') {
@@ -1480,7 +1635,9 @@ test('a browser that stops answering is restarted once running steps finish, nev
         if (message.method === 'Target.getTargets') {
           send({
             id: message.id,
-            result: { targetInfos: [{ targetId: 'fixture-session-root', type: 'page' }] },
+            result: {
+              targetInfos: [{ targetId: 'fixture-session-root', type: 'page' }],
+            },
           });
           continue;
         }
@@ -1530,7 +1687,9 @@ test('a browser that stops answering is restarted once running steps finish, nev
         throw new RuntimeTimeLimitError();
       const result = await fixture.run(executable, args, input);
       if (args[args.indexOf('--idle-timeout') + 2] === 'open') {
-        const parsed = JSON.parse(result.stdout) as { data?: Record<string, unknown> };
+        const parsed = JSON.parse(result.stdout) as {
+          data?: Record<string, unknown>;
+        };
         return {
           ...result,
           stdout: JSON.stringify({
@@ -1650,7 +1809,11 @@ async function runtimeFixture(
     }),
     dispose() {},
   };
-  const runtime = createAgentRuntime({ agent, computer, workspace: fakeWorkspace() });
+  const runtime = createAgentRuntime({
+    agent,
+    computer,
+    workspace: fakeWorkspace(),
+  });
   const context: RuntimeContext = {
     threadId,
     sessionId: randomUUID(),
@@ -1689,7 +1852,10 @@ test('many task tabs stay open together and each keeps its own page, while low-m
     assert.equal(containerBrowserOptions('/data', 'arm64', limit).maxLiveSessions, undefined);
   const directory = await mkdtemp(join(tmpdir(), 'nod-browser-tabs-'));
   const fixture = stagedLoginBrowser();
-  const computer = createBrowserFixture({ dataRoot: directory, run: fixture.run });
+  const computer = createBrowserFixture({
+    dataRoot: directory,
+    run: fixture.run,
+  });
   const ids = Array.from({ length: 10 }, (_, index) => `task-${index}`);
   const cappedDirectory = await mkdtemp(join(tmpdir(), 'nod-browser-cap-'));
   const cappedFixture = stagedLoginBrowser();
@@ -1716,7 +1882,10 @@ test('many task tabs stay open together and each keeps its own page, while low-m
       fixture.pages.get(id)!.location = new URL(`https://1.1.1.1/${id}`);
       assert.equal((await computer.act(id, { action: 'snapshot' })).url, `https://1.1.1.1/${id}`);
     }
-    const failed = capped.act('chat', { action: 'open', url: 'https://1.1.1.1/down' });
+    const failed = capped.act('chat', {
+      action: 'open',
+      url: 'https://1.1.1.1/down',
+    });
     const retried = open('chat');
     await assert.rejects(failed, { code: 'browser_navigation_failed' });
     await retried;
@@ -1765,7 +1934,10 @@ test('a cancelled browser action cannot feed its cached screenshot back to the m
     },
   );
   try {
-    await browser.computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login' });
+    await browser.computer.act('fixture', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
     const captured = await browser.computer.screenshot('fixture');
     assert.ok(captured);
     assert.equal(browser.computer.screenStatus!('fixture').state, 'live');
@@ -1820,7 +1992,10 @@ test('an aborted or offline reopen during handoff view does not fence or poison 
     },
   });
   try {
-    await computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login' });
+    await computer.act('fixture', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
     await computer.screenshot('fixture');
     await computer.dispose();
     const reopenedFixture = stagedLoginBrowser();
@@ -1849,7 +2024,10 @@ test('an aborted or offline reopen during handoff view does not fence or poison 
         }
         if (action === 'get' && url === 'url' && mode === 'offline') {
           return {
-            stdout: JSON.stringify({ success: true, data: { url: 'about:blank' } }),
+            stdout: JSON.stringify({
+              success: true,
+              data: { url: 'about:blank' },
+            }),
             stderr: '',
             exitCode: 0,
           };
@@ -1952,7 +2130,10 @@ test('an aborted live handoff url poll does not kill or fence the browser', asyn
   assert.ok(address && typeof address !== 'string');
   browser.setStreamPort(address.port);
   try {
-    await browser.computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login' });
+    await browser.computer.act('fixture', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
     let holdUrl = true;
     browser.before(async (action) => {
       if (action === 'url' && holdUrl) {
@@ -1970,7 +2151,9 @@ test('an aborted live handoff url poll does not kill or fence the browser', asyn
     assert.equal(outcome.done, true);
     assert.equal(browser.actions.includes('close'), false);
     assert.equal(browser.actions.includes('tab_close'), false);
-    const snapshot = await browser.computer.act('fixture', { action: 'snapshot' });
+    const snapshot = await browser.computer.act('fixture', {
+      action: 'snapshot',
+    });
     assert.equal(snapshot.url, 'https://1.1.1.1/login');
     assert.ok((await browser.computer.screenshot('fixture'))?.length);
     assert.equal(browser.computer.screenStatus!('fixture').state, 'live');
@@ -2045,7 +2228,9 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
       inputSignal = signal;
       inputStarted.resolve();
       const aborted = inputAborted;
-      signal?.addEventListener('abort', () => aborted.resolve(), { once: true });
+      signal?.addEventListener('abort', () => aborted.resolve(), {
+        once: true,
+      });
       if (failInput)
         throw new BrowserActionError('browser_click_intercepted', 'Synthetic private detail');
       await allowInput;
@@ -2054,9 +2239,9 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
       inputs.push(input);
       if (input.type === 'copy') return 'Synthetic selected text';
     },
-    view: async function* (_id, signal, screen) {
+    view: async function* (_id, signal, screen, pickers) {
       viewSignals.push(signal);
-      viewScreens.push(screen);
+      viewScreens.push(screen, pickers);
       yield {
         image: Buffer.from('first frame'),
         origin: 'https://accounts.example.test',
@@ -2073,10 +2258,12 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     const frames: string[] = [];
     const origins: Array<string | undefined> = [];
     const pages: unknown[] = [];
-    for await (const frame of client.view!('task', new AbortController().signal, {
-      width: 390,
-      height: 700,
-    })) {
+    for await (const frame of client.view!(
+      'task',
+      new AbortController().signal,
+      { width: 390, height: 700 },
+      true,
+    )) {
       frames.push(String(frame.image));
       origins.push(frame.origin);
       pages.push(frame.page);
@@ -2092,7 +2279,7 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     assert.deepEqual(frames, ['first frame', 'second frame']);
     assert.deepEqual(origins, ['https://accounts.example.test', undefined]);
     assert.deepEqual(pages, [{ fields: [[0, 0, 0.5, 0.1]], focus: null }, undefined]);
-    assert.deepEqual(viewScreens, [{ width: 390, height: 700 }]);
+    assert.deepEqual(viewScreens, [{ width: 390, height: 700 }, true]);
     assert.deepEqual(inputs, initialInputs);
     await assert.rejects(client.control!('task', { type: 'text', text: 'late' }), /not open/);
     const controller = new AbortController();
@@ -2100,7 +2287,12 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     await stream.next();
     failInput = true;
     await assert.rejects(
-      client.control!('task', { type: 'mouse', event: 'down', x: 0.5, y: 0.5 }),
+      client.control!('task', {
+        type: 'mouse',
+        event: 'down',
+        x: 0.5,
+        y: 0.5,
+      }),
       (error: unknown) =>
         error instanceof BrowserActionError &&
         error.code === 'browser_click_intercepted' &&
@@ -2115,7 +2307,10 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     const ready = deferred();
     allowInput = ready.promise;
     let acknowledged = false;
-    const typing = client.control!('task', { type: 'text', text: 'before Done' }).then(() => {
+    const typing = client.control!('task', {
+      type: 'text',
+      text: 'before Done',
+    }).then(() => {
       acknowledged = true;
     });
     await inputStarted.promise;
@@ -2134,7 +2329,10 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
       const nextController = new AbortController();
       const next = client.view!('task', nextController.signal)[Symbol.asyncIterator]();
       await next.next();
-      const pendingInput = client.control!('task', { type: 'text', text: 'interrupted' });
+      const pendingInput = client.control!('task', {
+        type: 'text',
+        text: 'interrupted',
+      });
       const rejected = assert.rejects(pendingInput, /did not finish/);
       await inputStarted.promise;
       if (interruption === 'abort') nextController.abort();
@@ -2150,7 +2348,9 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     inputAborted = deferred();
     const timedOut = deferred();
     allowInput = timedOut.promise;
-    const timedClient = fixture.client('/synthetic/input-timeout', { timeoutMs: 30 });
+    const timedClient = fixture.client('/synthetic/input-timeout', {
+      timeoutMs: 30,
+    });
     const timedView = timedClient
       .view('task', new AbortController().signal)
       [Symbol.asyncIterator]();
@@ -2336,7 +2536,10 @@ test('a browser that fails to start reports why through the workspace browser', 
 });
 
 async function interruptedBrowser(fixture: Awaited<ReturnType<typeof harness>>, dataRoot: string) {
-  const computer = fixture.client(dataRoot, { timeoutMs: 200, drainTimeoutMs: 20 });
+  const computer = fixture.client(dataRoot, {
+    timeoutMs: 200,
+    drainTimeoutMs: 20,
+  });
   await computer.act('task', { action: 'snapshot' });
   const instance = fixture.instance(dataRoot);
   const entered = deferred();
@@ -2396,7 +2599,12 @@ for (const successful of [true, false])
               result: { text: 'Done', url: 'https://example.com' },
               metadata: { status: 'succeeded' },
             }
-          : { id, ok: false, error: 'cancelled', metadata: { status: 'cancelled' } },
+          : {
+              id,
+              ok: false,
+              error: 'cancelled',
+              metadata: { status: 'cancelled' },
+            },
       ) + '\n',
     );
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -2458,8 +2666,12 @@ test('read-only cancellation preserves an existing mutation fence', async () => 
   for (const [index, child] of children.entries()) {
     const id = entered[index]!;
     child.stdout.write(
-      JSON.stringify({ id, ok: false, error: 'cancelled', metadata: { status: 'cancelled' } }) +
-        '\n',
+      JSON.stringify({
+        id,
+        ok: false,
+        error: 'cancelled',
+        metadata: { status: 'cancelled' },
+      }) + '\n',
     );
     await new Promise<void>((resolve) => setImmediate(resolve));
     child.emit('close', 0);
@@ -2493,7 +2705,9 @@ test(
         if (id === 'task' && input.action === 'click') {
           entered.resolve();
           await new Promise<void>((_resolve, reject) =>
-            signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }),
+            signal!.addEventListener('abort', () => reject(signal!.reason), {
+              once: true,
+            }),
           );
         }
         if (id === 'chat' && input.action === 'wait') {
@@ -2515,7 +2729,10 @@ test(
       assert.equal((await computer.act('chat', { action: 'snapshot' })).text, 'chat');
       const chat = computer.act('chat', { action: 'wait' });
       await chatEntered.promise;
-      await computer.act('task', { action: 'open', url: 'https://example.com/reopened' });
+      await computer.act('task', {
+        action: 'open',
+        url: 'https://example.com/reopened',
+      });
       assert.equal(chatSignal?.aborted, false);
       assert.equal(fixture.instance(dataRoot), instance);
       assert.deepEqual(
@@ -2646,7 +2863,10 @@ test('browser observations redact OAuth callback values, API credentials and sig
 test('observations reject embedded HTTP credentials and redact credentials in other tabs', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'nod-url-credentials-'));
   const fixture = stagedLoginBrowser();
-  const computer = createBrowserFixture({ dataRoot: directory, run: fixture.run });
+  const computer = createBrowserFixture({
+    dataRoot: directory,
+    run: fixture.run,
+  });
   try {
     await computer.act('url', { action: 'open', url: 'https://1.1.1.1/login' });
     const url = 'https://synthetic-user:synthetic-password@1.1.1.1/report';
@@ -2676,7 +2896,10 @@ test('visual browser actions fence the session when releasing the pointer fails'
     },
   });
   try {
-    await computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login' });
+    await computer.act('fixture', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
     await assert.rejects(computer.act('fixture', { action: 'click', x: 0.5, y: 0.25 }));
     assert.equal(commands.filter((action) => action === 'mousedown').length, 1);
     await assert.rejects(computer.act('fixture', { action: 'click', selector: '#account' }));
@@ -2691,12 +2914,21 @@ test('a password typed through the handoff in several pauses hides only the fini
   const directory = await mkdtemp(join(tmpdir(), 'nod-handoff-secret-'));
   const fixture = stagedLoginBrowser();
   const secret = 'Sign-handoff-password';
-  const computer = createBrowserFixture({ dataRoot: directory, run: fixture.run });
+  const computer = createBrowserFixture({
+    dataRoot: directory,
+    run: fixture.run,
+  });
   try {
     const started = Date.now();
-    await computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login' });
+    await computer.act('fixture', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
     await computer.act('fixture', { action: 'click', selector: '#account' });
-    await computer.control!('fixture', { type: 'text', text: 'synthetic-owner@example.test' });
+    await computer.control!('fixture', {
+      type: 'text',
+      text: 'synthetic-owner@example.test',
+    });
     assert.equal(await computer.typedLogin!('fixture', started), undefined);
     fixture.pages.get('fixture')!.stage = 'password';
     fixture.pages.get('fixture')!.render();
@@ -2719,7 +2951,11 @@ test('a password typed through the handoff in several pauses hides only the fini
     ])
       assert.equal(JSON.stringify(observation).includes(secret), false);
     assert.match((await computer.act('fixture', { action: 'snapshot' })).text, /Sign in password/);
-    await computer.act('fixture', { action: 'fill', selector: '#search', text: 'Sign' });
+    await computer.act('fixture', {
+      action: 'fill',
+      selector: '#search',
+      text: 'Sign',
+    });
     const page = fixture.pages.get('fixture')!;
     const other = page.dom.window.document.createElement('input');
     other.type = 'password';
@@ -2929,7 +3165,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
         privateNetwork: true,
       });
       try {
-        await computer.act('behind', { action: 'open', url: `${origin}/login` });
+        await computer.act('behind', {
+          action: 'open',
+          url: `${origin}/login`,
+        });
         await computer.act('front', { action: 'open', url: `${origin}/login` });
         await computer.injectCredentials!({
           threadId: 'behind',
@@ -2987,7 +3226,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
             name: 'BrowserActionError',
             code: 'browser_wait_condition_required',
           });
-        const ready = await computer.act('fixture', { action: 'wait', text: 'Results ready' });
+        const ready = await computer.act('fixture', {
+          action: 'wait',
+          text: 'Results ready',
+        });
         assert.equal(ready.url, url);
         assert.match(ready.text, /Results ready/);
         assert.doesNotMatch(ready.text, /condition was not met/);
@@ -3123,8 +3365,18 @@ describe('native browser controls', { concurrency: 3 }, () => {
           0,
           'Chromium stderr must not block when browser output exceeds pipe capacity',
         );
-        await computer.control!('fixture', { type: 'mouse', event: 'down', x: 0.5, y: 0.5 });
-        await computer.control!('fixture', { type: 'mouse', event: 'up', x: 0.5, y: 0.5 });
+        await computer.control!('fixture', {
+          type: 'mouse',
+          event: 'down',
+          x: 0.5,
+          y: 0.5,
+        });
+        await computer.control!('fixture', {
+          type: 'mouse',
+          event: 'up',
+          x: 0.5,
+          y: 0.5,
+        });
         const page = await computer.act('fixture', { action: 'snapshot' });
         assert.match(page.text, /Accepted/);
         const screenshot = await computer.screenshot('fixture');
@@ -3198,9 +3450,16 @@ describe('native browser controls', { concurrency: 3 }, () => {
       });
       let inspector: WebSocket | undefined;
       try {
-        await computer.act('pointer', { action: 'open', url: `http://127.0.0.1:${address.port}` });
-        const connection = await existingDaemonCommand(socketPath, { action: 'cdp_url' });
-        const tabs = await existingDaemonCommand(socketPath, { action: 'tab_list' });
+        await computer.act('pointer', {
+          action: 'open',
+          url: `http://127.0.0.1:${address.port}`,
+        });
+        const connection = await existingDaemonCommand(socketPath, {
+          action: 'cdp_url',
+        });
+        const tabs = await existingDaemonCommand(socketPath, {
+          action: 'tab_list',
+        });
         const tab = (tabs.tabs as Array<{ active: boolean; targetId: string }>).find(
           (tab) => tab.active,
         )!;
@@ -3219,7 +3478,12 @@ describe('native browser controls', { concurrency: 3 }, () => {
             };
             inspector!.addEventListener('message', receive);
             inspector!.send(
-              JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }),
+              JSON.stringify({
+                id,
+                method,
+                params,
+                ...(sessionId ? { sessionId } : {}),
+              }),
             );
           });
         const { sessionId } = await send('Target.attachToTarget', {
@@ -3242,7 +3506,9 @@ describe('native browser controls', { concurrency: 3 }, () => {
             height: sample.height,
             deviceScaleFactor: sample.dpr,
           });
-          await page('Emulation.setPageScaleFactor', { pageScaleFactor: sample.zoom });
+          await page('Emulation.setPageScaleFactor', {
+            pageScaleFactor: sample.zoom,
+          });
           if (sample.pan)
             await page('Input.synthesizeScrollGesture', {
               x: 400,
@@ -3279,8 +3545,16 @@ describe('native browser controls', { concurrency: 3 }, () => {
               x: (point.x - point.left) / point.width,
               y: (point.y - point.top) / point.height,
             };
-            await computer.control!('pointer', { type: 'mouse', event: 'down', ...position });
-            await computer.control!('pointer', { type: 'mouse', event: 'up', ...position });
+            await computer.control!('pointer', {
+              type: 'mouse',
+              event: 'down',
+              ...position,
+            });
+            await computer.control!('pointer', {
+              type: 'mouse',
+              event: 'up',
+              ...position,
+            });
             const observed = await existingDaemonCommand(socketPath, {
               action: 'evaluate',
               script: 'window.lastPointer',
@@ -3383,7 +3657,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
           return { text: destination.textContent, rich: Boolean(destination.querySelector('strong')) };
         })()`,
           });
-          assert.deepEqual(pasted.result, { text: 'Prior remote clipboard', rich: true });
+          assert.deepEqual(pasted.result, {
+            text: 'Prior remote clipboard',
+            rich: true,
+          });
           await existingDaemonCommand(socketPath, {
             action: 'evaluate',
             script: `(() => {
@@ -3512,9 +3789,21 @@ describe('native browser controls', { concurrency: 3 }, () => {
         privateNetwork: true,
         daemonCommand: async (path, command, signal, timeoutMs) => {
           socketPath = path;
-          return existingDaemonCommand(path, command, signal, timeoutMs);
+          if (command.action === 'viewport' && holdViewport) {
+            viewportHeld = true;
+            await holdViewport;
+          }
+          const result = await existingDaemonCommand(path, command, signal, timeoutMs);
+          if (command.action === 'viewport' && failViewport) {
+            failViewport = false;
+            throw new Error('Synthetic resize cancelled after it was sent.');
+          }
+          return result;
         },
       });
+      let holdViewport: Promise<void> | undefined;
+      let viewportHeld = false;
+      let failViewport = false;
       const controller = new AbortController();
       let page: BrowserHandoffPage | undefined;
       let picture: Buffer | undefined;
@@ -3531,9 +3820,12 @@ describe('native browser controls', { concurrency: 3 }, () => {
         throw new Error(`The handoff page did not settle: ${JSON.stringify(page)}`);
       };
       const visit = async (path: string, fields: number) => {
-        await computer.act('fields', { action: 'open', url: `http://localhost:${port}${path}` });
+        await computer.act('fields', {
+          action: 'open',
+          url: `http://localhost:${port}${path}`,
+        });
         viewing ??= (async () => {
-          for await (const frame of computer.view!('fields', controller.signal))
+          for await (const frame of computer.view!('fields', controller.signal, undefined, true))
             ({ page, image: picture } = frame);
         })();
         await settled(() => !page?.focus && page?.fields.length === fields);
@@ -3574,10 +3866,16 @@ describe('native browser controls', { concurrency: 3 }, () => {
         assert.equal(email.host, `127.0.0.1:${port}`);
         assert.equal(email.label, 'Email');
         assert.ok(email.box && email.box[0] > 60 / 1440 && email.box[1] > 40 / 900);
-        await computer.control!('fields', { type: 'text', text: 'ada@example.test' });
+        await computer.control!('fields', {
+          type: 'text',
+          text: 'ada@example.test',
+        });
         await settled(() => page?.focus?.value === 'ada@example.test');
         await focusOn(1, (field) => field.kind === 'password');
-        await computer.control!('fields', { type: 'text', text: 'synthetic-passphrase' });
+        await computer.control!('fields', {
+          type: 'text',
+          text: 'synthetic-passphrase',
+        });
         const list = await focusOn(4, (field) => field.kind === 'select');
         assert.equal(list.label, 'Size');
         assert.equal(JSON.stringify(page).includes('synthetic-passphrase'), false);
@@ -3594,7 +3892,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
         await computer.control!('fields', { type: 'key', key: 'Tab' });
         const day = await settled(() => page?.focus?.kind === 'date' && page.focus);
         assert.deepEqual([day.inputType, day.min, day.max], ['date', '2030-01-01', '2030-12-31']);
-        await computer.control!('fields', { type: 'choose', value: '2030-06-01' });
+        await computer.control!('fields', {
+          type: 'choose',
+          value: '2030-06-01',
+        });
         await settled(() => page?.focus?.value === '2030-06-01');
 
         for (const name of [
@@ -3639,9 +3940,17 @@ describe('native browser controls', { concurrency: 3 }, () => {
         await settled(() => !page?.focus && page?.fields.length === 8);
         await visit('/code/advance/', 6);
         const boxes = await focusOn(0, (field) => !!field.row);
-        await computer.control!('fields', { type: 'code', text: '4289', field: boxes.id });
+        await computer.control!('fields', {
+          type: 'code',
+          text: '4289',
+          field: boxes.id,
+        });
         await shows('4289');
-        await computer.control!('fields', { type: 'code', text: '111111', field: 'stale:1' });
+        await computer.control!('fields', {
+          type: 'code',
+          text: '111111',
+          field: 'stale:1',
+        });
         await existingDaemonCommand(socketPath, {
           action: 'evaluate',
           script: 'document.activeElement.blur()',
@@ -3672,7 +3981,7 @@ describe('native browser controls', { concurrency: 3 }, () => {
           assert.equal((await focusOn(index, (field) => field.label === label)).row, undefined);
 
         const { loadImage } = await import('@napi-rs/canvas');
-        const sized = (width: number, height: number, scale = 1) =>
+        const sized = (width: number, height: number, viewed = true) =>
           settled(async () => {
             const { result } = await existingDaemonCommand(socketPath, {
               action: 'evaluate',
@@ -3680,17 +3989,16 @@ describe('native browser controls', { concurrency: 3 }, () => {
             });
             const shown = picture && (await loadImage(picture));
             return (
-              JSON.stringify(result) === JSON.stringify([width, height, scale]) &&
-              shown?.width === width * scale &&
-              shown.height === height * scale
+              JSON.stringify(result) === JSON.stringify([width, height, 1]) &&
+              (!viewed || (shown?.width === width && shown.height === height))
             );
           });
-        const watch = (screen?: { width: number; height: number }) => {
+        const watch = (screen?: { width: number; height: number }, pickers?: boolean) => {
           const stop = new AbortController();
           let first: (image: Buffer) => void = () => {};
           const opened = new Promise<Buffer>((resolve) => (first = resolve));
           const done = (async () => {
-            for await (const frame of computer.view!('fields', stop.signal, screen)) {
+            for await (const frame of computer.view!('fields', stop.signal, screen, pickers)) {
               first(frame.image);
               picture = frame.image;
             }
@@ -3705,11 +4013,31 @@ describe('native browser controls', { concurrency: 3 }, () => {
         };
         await visit('/fields/', 8);
         const phone = await focusOn(2, (field) => field.kind === 'tel');
-        await computer.control!('fields', { type: 'text', text: '555', field: phone.id });
-        await computer.control!('fields', { type: 'text', text: '999', field: 'stale:1' });
-        await computer.control!('fields', { type: 'key', key: 'Tab', field: phone.id });
-        await computer.control!('fields', { type: 'text', text: '4', field: phone.id });
-        await computer.control!('fields', { type: 'key', key: 'Shift+Tab', field: 'stale:1' });
+        await computer.control!('fields', {
+          type: 'text',
+          text: '555',
+          field: phone.id,
+        });
+        await computer.control!('fields', {
+          type: 'text',
+          text: '999',
+          field: 'stale:1',
+        });
+        await computer.control!('fields', {
+          type: 'key',
+          key: 'Tab',
+          field: phone.id,
+        });
+        await computer.control!('fields', {
+          type: 'text',
+          text: '4',
+          field: phone.id,
+        });
+        await computer.control!('fields', {
+          type: 'key',
+          key: 'Shift+Tab',
+          field: 'stale:1',
+        });
         assert.deepEqual(
           (
             await existingDaemonCommand(socketPath, {
@@ -3720,25 +4048,44 @@ describe('native browser controls', { concurrency: 3 }, () => {
           ).result,
           ['555', '4'],
         );
-        await existingDaemonCommand(socketPath, {
-          action: 'evaluate',
-          script:
-            "document.querySelector('[name=guests]').value = ''; document.querySelector('[name=phone]').addEventListener('input', () => document.querySelector('[name=guests]').focus(), { once: true })",
-        });
-        const advancing = await focusOn(2, (field) => field.kind === 'tel');
-        await computer.control!('fields', { type: 'text', text: '6', field: advancing.id });
-        await focusOn(3, (field) => field.kind === 'numeric');
-        await computer.control!('fields', { type: 'text', text: '9', field: advancing.id });
-        assert.deepEqual(
+        const phoneAndGuests = async () =>
           (
             await existingDaemonCommand(socketPath, {
               action: 'evaluate',
               script:
                 "['phone', 'guests'].map((name) => document.querySelector(`[name=${name}]`).value)",
             })
-          ).result,
-          ['5556', ''],
-        );
+          ).result;
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script:
+            "document.querySelector('[name=guests]').value = ''; document.querySelector('[name=phone]').addEventListener('input', () => document.querySelector('[name=guests]').focus(), { once: true })",
+        });
+        const advancing = await focusOn(2, (field) => field.kind === 'tel');
+        await computer.control!('fields', {
+          type: 'text',
+          text: '6',
+          field: advancing.id,
+        });
+        await computer.control!('fields', {
+          type: 'text',
+          text: '9',
+          field: advancing.id,
+        });
+        assert.deepEqual(await phoneAndGuests(), ['5556', '']);
+        const tabbing = await focusOn(2, (field) => field.kind === 'tel');
+        await computer.control!('fields', {
+          type: 'key',
+          key: 'Tab',
+          field: tabbing.id,
+        });
+        await focusOn(3, (field) => field.kind === 'numeric');
+        await computer.control!('fields', {
+          type: 'text',
+          text: '7',
+          field: tabbing.id,
+        });
+        assert.deepEqual(await phoneAndGuests(), ['5556', '']);
         await existingDaemonCommand(socketPath, {
           action: 'evaluate',
           script: "document.querySelector('textarea').value = 'long '.repeat(1000)",
@@ -3762,6 +4109,28 @@ describe('native browser controls', { concurrency: 3 }, () => {
         const computerView = watch();
         await computerView.opened;
         await sized(1440, 900);
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script: "window.presses = 0; addEventListener('mousedown', () => window.presses++, true)",
+        });
+        const press = async (size: [number, number]) => {
+          for (const event of ['down', 'up'] as const)
+            await computer.control!('fields', {
+              type: 'mouse',
+              event,
+              x: 0.98,
+              y: 0.98,
+              size,
+            });
+          return (
+            await existingDaemonCommand(socketPath, {
+              action: 'evaluate',
+              script: 'presses',
+            })
+          ).result;
+        };
+        assert.equal(await press([500, 897]), 0);
+        assert.equal(await press([1440, 900]), 1);
         await computerView.close();
         await sized(500, 897);
         await phoneView.close();
@@ -3772,10 +4141,64 @@ describe('native browser controls', { concurrency: 3 }, () => {
         controller.abort();
         await viewing?.catch(() => {});
         await sized(600, 800);
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script:
+            "window.blurs = 0; document.querySelector('select').addEventListener('blur', () => window.blurs++); document.querySelector('select').focus()",
+        });
+        const blurs = async () =>
+          Number(
+            (
+              await existingDaemonCommand(socketPath, {
+                action: 'evaluate',
+                script: 'blurs',
+              })
+            ).result,
+          );
+        await delay(1500);
+        assert.equal(await blurs(), 0);
+        const picking = watch(undefined, true);
+        await picking.opened;
+        await settled(async () => (await blurs()) > 0);
+        await picking.close();
+        await sized(600, 800);
+        const thirdPhone = watch({ width: 420, height: 760 });
+        await thirdPhone.opened;
+        await sized(500, 905);
         await computer.act('fields', { action: 'snapshot' });
+        await sized(1440, 900);
+        await thirdPhone.close();
+        await delay(1000);
         await sized(1440, 900);
         await secondPhone.close();
         await sized(1440, 900);
+        failViewport = true;
+        const cancelledResize = watch({ width: 390, height: 700 });
+        await cancelledResize.opened;
+        await cancelledResize.close();
+        await sized(1440, 900, false);
+        let release = () => {};
+        holdViewport = new Promise<void>((resolve) => (release = resolve));
+        const starting = new AbortController();
+        const started = (async () => {
+          for await (const frame of computer.view!('fields', starting.signal, {
+            width: 390,
+            height: 700,
+          }))
+            picture = frame.image;
+        })().then(
+          () => 'ended',
+          () => 'ended',
+        );
+        await settled(() => viewportHeld);
+        starting.abort();
+        holdViewport = undefined;
+        release();
+        assert.equal(
+          await Promise.race([started, delay(5000).then(() => 'still streaming')]),
+          'ended',
+        );
+        await sized(1440, 900, false);
       } finally {
         controller.abort();
         await viewing?.catch(() => {});
@@ -3935,7 +4358,12 @@ describe('native browser controls', { concurrency: 3 }, () => {
         await computer.act('e', { action: 'accept_dialog' });
         assert.ok(Date.now() - answered < 10_000);
         assert.match(
-          (await computer.act('e', { action: 'evaluate', script: 'document.title' })).text,
+          (
+            await computer.act('e', {
+              action: 'evaluate',
+              script: 'document.title',
+            })
+          ).text,
           /confirmed/,
         );
 
@@ -3971,7 +4399,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
         await waitFor(async () => (await page('a')).url === `${origin}/a`);
         assert.deepEqual(await ownTabs('a'), [tabs[0]]);
 
-        await computer.act('a', { action: 'open', url: `${origin}/oauth-start` });
+        await computer.act('a', {
+          action: 'open',
+          url: `${origin}/oauth-start`,
+        });
         const handoffController = new AbortController();
         const handoffFrames = computer.view!('a', handoffController.signal)[Symbol.asyncIterator]();
         const nextMatchingFrame = async (
@@ -3990,8 +4421,18 @@ describe('native browser controls', { concurrency: 3 }, () => {
         try {
           const initialHandoff = await nextMatchingFrame((value) => value.origin === origin);
           assert.ok(initialHandoff.image.length > 0);
-          await computer.control!('a', { type: 'mouse', event: 'down', x: 0.05, y: 0.05 });
-          await computer.control!('a', { type: 'mouse', event: 'up', x: 0.05, y: 0.05 });
+          await computer.control!('a', {
+            type: 'mouse',
+            event: 'down',
+            x: 0.05,
+            y: 0.05,
+          });
+          await computer.control!('a', {
+            type: 'mouse',
+            event: 'up',
+            x: 0.05,
+            y: 0.05,
+          });
           const popupOrigin = `http://localhost:${address.port}`;
           const { createCanvas, loadImage } = await import('@napi-rs/canvas');
           const popupPixel = async (value: BrowserViewFrame, x: number, y: number) => {
@@ -4012,18 +4453,42 @@ describe('native browser controls', { concurrency: 3 }, () => {
             x: 120 / 1440,
             y: 120 / 900,
           });
-          await computer.control!('a', { type: 'mouse', event: 'up', x: 120 / 1440, y: 120 / 900 });
-          await computer.control!('a', { type: 'text', text: 'synthetic-owner@example.test' });
+          await computer.control!('a', {
+            type: 'mouse',
+            event: 'up',
+            x: 120 / 1440,
+            y: 120 / 900,
+          });
+          await computer.control!('a', {
+            type: 'text',
+            text: 'synthetic-owner@example.test',
+          });
           const nextButton = { x: (1440 - 65) / 1440, y: (900 - 42) / 900 };
-          await computer.control!('a', { type: 'mouse', event: 'down', ...nextButton });
-          await computer.control!('a', { type: 'mouse', event: 'up', ...nextButton });
+          await computer.control!('a', {
+            type: 'mouse',
+            event: 'down',
+            ...nextButton,
+          });
+          await computer.control!('a', {
+            type: 'mouse',
+            event: 'up',
+            ...nextButton,
+          });
           await waitFor(async () => oauthStep2User === 'synthetic-owner@example.test');
           await nextMatchingFrame(async (value) => {
             const finishPixel = await popupPixel(value, 1440 - 65, 900 - 42);
             return !!finishPixel && finishPixel[2]! > 100 && finishPixel[1]! < 60;
           });
-          await computer.control!('a', { type: 'mouse', event: 'down', ...nextButton });
-          await computer.control!('a', { type: 'mouse', event: 'up', ...nextButton });
+          await computer.control!('a', {
+            type: 'mouse',
+            event: 'down',
+            ...nextButton,
+          });
+          await computer.control!('a', {
+            type: 'mouse',
+            event: 'up',
+            ...nextButton,
+          });
           await waitFor(async () => oauthCompleted === 'synthetic-owner@example.test');
           await nextMatchingFrame((value) => value.origin === origin);
           assert.equal((await page('a')).url, `${origin}/oauth-start`);
@@ -4185,8 +4650,15 @@ describe('native browser controls', { concurrency: 3 }, () => {
         await computer.act('a', { action: 'open', url: `${origin}/sign-in` });
         await Promise.all(
           ids.map(async (id) => {
-            await computer.act(id, { action: 'open', url: `${origin}/form/${id}` });
-            await computer.act(id, { action: 'fill', selector: '#field', text: `value-${id}` });
+            await computer.act(id, {
+              action: 'open',
+              url: `${origin}/form/${id}`,
+            });
+            await computer.act(id, {
+              action: 'fill',
+              selector: '#field',
+              text: `value-${id}`,
+            });
             await computer.act(id, { action: 'click', selector: '#submit' });
             await computer.act(id, { action: 'wait', url: `**/done/${id}*` });
           }),
@@ -4206,7 +4678,9 @@ describe('native browser controls', { concurrency: 3 }, () => {
         await computer.act('c', { action: 'open', url: `${origin}/form/c` });
         assert.equal(await heading('c'), 'form c signed in');
 
-        const tabs = (await existingDaemonCommand(socket('d'), { action: 'tab_list' })) as {
+        const tabs = (await existingDaemonCommand(socket('d'), {
+          action: 'tab_list',
+        })) as {
           tabs: Array<{ active: boolean; targetId: string }>;
         };
         await existingDaemonCommand(socket('a'), {
@@ -4217,7 +4691,9 @@ describe('native browser controls', { concurrency: 3 }, () => {
           let attempt = 0;
           attempt < 100 &&
           (
-            (await existingDaemonCommand(socket('d'), { action: 'tab_list' })) as typeof tabs
+            (await existingDaemonCommand(socket('d'), {
+              action: 'tab_list',
+            })) as typeof tabs
           ).tabs.some((tab) => tab.active);
           attempt++
         )
@@ -4400,7 +4876,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
           ['#blank', 'Named region'],
           ['#child', 'Named exact button'],
         ]) {
-          const page = await computer.currentPage('target-name', { action: 'click', selector });
+          const page = await computer.currentPage('target-name', {
+            action: 'click',
+            selector,
+          });
           assert.equal(page.controls?.[0]?.name, '', selector);
           assert.ok(
             page.controls?.slice(1).some(({ name }) => name === ancestor),
@@ -4440,7 +4919,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
           ['#named', 'Named exact button'],
           ['#custom', 'Named custom target'],
         ]) {
-          const page = await computer.currentPage('target-name', { action: 'click', selector });
+          const page = await computer.currentPage('target-name', {
+            action: 'click',
+            selector,
+          });
           assert.equal(page.controls?.[0]?.name, name);
         }
         await computer.act('target-name', {
@@ -4448,10 +4930,16 @@ describe('native browser controls', { concurrency: 3 }, () => {
           selector: '#known',
           text: 'synthetic',
         });
-        const known = await computer.currentPage('target-name', { action: 'press', key: 'Enter' });
+        const known = await computer.currentPage('target-name', {
+          action: 'press',
+          key: 'Enter',
+        });
         assert.deepEqual(known.controls?.[0], { role: 'textbox', name: '' });
         assert.equal(known.controls?.[1]?.name, 'Known form');
-        assert.deepEqual(known.submits, { method: 'POST', to: `${origin}/submit` });
+        assert.deepEqual(known.submits, {
+          method: 'POST',
+          to: `${origin}/submit`,
+        });
       } finally {
         await computer.dispose();
         server.closeAllConnections();
@@ -4508,7 +4996,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
             to: `http://127.0.0.1:${address.port}/actual-${named ? 'named' : 'blank'}`,
           });
           assert.deepEqual(requests, expected);
-          await computer.act('pointer-target', { ...step, expectTarget: page.target });
+          await computer.act('pointer-target', {
+            ...step,
+            expectTarget: page.target,
+          });
           expected.push(`POST /actual-${named ? 'named' : 'blank'}`);
           for (let i = 0; i < 500 && requests.length < expected.length; i++) await delay(10);
           assert.deepEqual(requests, expected);
@@ -4794,8 +5285,15 @@ describe('native browser controls', { concurrency: 3 }, () => {
         assert.ok(ref);
         await assert.rejects(computer.injectCredentials({ ...input, passwordSelector: `@${ref}` }));
         assert.deepEqual(hits, []);
-        await computer.act('private', { action: 'open', url: `${origin}/card` });
-        const fields = { number: '#number', expiry: '#expiry', securityCode: '#cvc' };
+        await computer.act('private', {
+          action: 'open',
+          url: `${origin}/card`,
+        });
+        const fields = {
+          number: '#number',
+          expiry: '#expiry',
+          securityCode: '#cvc',
+        };
         const bound = await computer.cardDestinations('private', fields);
         await computer.fillCard({
           threadId: 'private',
@@ -4821,7 +5319,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
           }),
           /scripts are paused/,
         );
-        await computer.act('private', { action: 'open', url: `${origin}/shadow` });
+        await computer.act('private', {
+          action: 'open',
+          url: `${origin}/shadow`,
+        });
         const shadowPage = (await computer.act('private', { action: 'snapshot' })).text;
         const shadowRef = (name: string) => {
           const ref = new RegExp(`"${name}"[^\\n]*ref=(e\\d+)`).exec(shadowPage)?.[1];
@@ -4868,10 +5369,17 @@ describe('native browser controls', { concurrency: 3 }, () => {
           shadowFields.expiryYear,
           shadowFields.securityCode,
         ])
-          await computer.act('private', { action: 'fill', selector: field, text: '' });
+          await computer.act('private', {
+            action: 'fill',
+            selector: field,
+            text: '',
+          });
         await assert.rejects(computer.act('private', { action: 'open', url: 'file:///etc/hosts' }));
         await assert.rejects(
-          computer.act('private', { action: 'evaluate', script: 'document.title' }),
+          computer.act('private', {
+            action: 'evaluate',
+            script: 'document.title',
+          }),
           /scripts are paused/,
         );
         await computer.act('private', { action: 'click', selector: '#report' });
@@ -5029,10 +5537,16 @@ describe('native browser controls', { concurrency: 3 }, () => {
         const cssStep = { action: 'click', selector: '#plain' } as const;
         const original = await computer.currentPage('submits', cssStep);
         assert.equal((await computer.currentPage('submits', cssStep)).target, original.target);
-        await computer.act('submits', { ...cssStep, expectTarget: original.target });
+        await computer.act('submits', {
+          ...cssStep,
+          expectTarget: original.target,
+        });
         const enterStep = { action: 'press', key: 'Enter' } as const;
         const focused = await computer.currentPage('submits', enterStep);
-        await computer.act('submits', { ...enterStep, expectTarget: focused.target });
+        await computer.act('submits', {
+          ...enterStep,
+          expectTarget: focused.target,
+        });
         const located = await computer.act('submits', {
           action: 'evaluate',
           script:
@@ -5044,7 +5558,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
         };
         const pointStep = { action: 'click', ...point } as const;
         const pointed = await computer.currentPage('submits', pointStep);
-        await computer.act('submits', { ...pointStep, expectTarget: pointed.target });
+        await computer.act('submits', {
+          ...pointStep,
+          expectTarget: pointed.target,
+        });
         await computer.act('submits', {
           action: 'evaluate',
           script:
@@ -5053,7 +5570,10 @@ describe('native browser controls', { concurrency: 3 }, () => {
         const replacement = await computer.currentPage('submits', cssStep);
         assert.notEqual(replacement.target, original.target);
         await assert.rejects(
-          computer.act('submits', { ...cssStep, expectTarget: original.target }),
+          computer.act('submits', {
+            ...cssStep,
+            expectTarget: original.target,
+          }),
           (error) => error instanceof BrowserActionError && error.code === 'browser_target_changed',
         );
         assert.deepEqual(sent, []);
@@ -5076,12 +5596,20 @@ test('the owner time zone and region reach a new browser launch without injectin
       dataRoot: directory,
       run: (executable, args, options) => {
         if (args.includes('--profile'))
-          launches.push({ flags: args[args.indexOf('--args') + 1]!, zone: options?.env?.TZ });
+          launches.push({
+            flags: args[args.indexOf('--args') + 1]!,
+            zone: options?.env?.TZ,
+          });
         return fixture.run(executable, args, options);
       },
     });
   const open = (computer: ReturnType<typeof browser>, timeZone: string, locale: string) =>
-    computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login', timeZone, locale });
+    computer.act('fixture', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+      timeZone,
+      locale,
+    });
   const first = browser();
   try {
     await open(first, 'Europe/Madrid', 'en-GB');
@@ -5133,7 +5661,11 @@ test('feedback redaction checks original text and structure before masking', asy
   const keyHeader = ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' ');
   const keyFooter = ['-----END', 'PRIVATE', 'KEY-----'].join(' ');
   const cases: Probe[] = [
-    { id: 'path-control', input: path, privateParts: ['Synthetic Owner', 'PrivateLedger'] },
+    {
+      id: 'path-control',
+      input: path,
+      privateParts: ['Synthetic Owner', 'PrivateLedger'],
+    },
     {
       id: 'path-slash-secret',
       input: path,
@@ -5146,7 +5678,11 @@ test('feedback redaction checks original text and structure before masking', asy
       names: ['Users'],
       privateParts: ['Synthetic Owner', 'PrivateLedger'],
     },
-    { id: 'url-control', input: url, privateParts: ['synthetic.invalid', 'PrivateLedger'] },
+    {
+      id: 'url-control',
+      input: url,
+      privateParts: ['synthetic.invalid', 'PrivateLedger'],
+    },
     {
       id: 'url-slash-secret',
       input: url,
@@ -5175,7 +5711,11 @@ test('feedback redaction checks original text and structure before masking', asy
       secrets: ['/'],
       privateParts: ['Synthetic', 'PrivateLedger'],
     },
-    { id: 'email-control', input: email, privateParts: ['PrivateMailbox', 'synthetic.invalid'] },
+    {
+      id: 'email-control',
+      input: email,
+      privateParts: ['PrivateMailbox', 'synthetic.invalid'],
+    },
     {
       id: 'email-at-secret',
       input: email,
@@ -5212,7 +5752,12 @@ test('feedback redaction checks original text and structure before masking', asy
       privateParts: [opaque],
     },
     { id: 'json-password-control', input: password, privateParts: [opaque] },
-    { id: 'json-password-quote-secret', input: password, secrets: ['"'], privateParts: [opaque] },
+    {
+      id: 'json-password-quote-secret',
+      input: password,
+      secrets: ['"'],
+      privateParts: [opaque],
+    },
     {
       id: 'embedded-password-quote-secret',
       input: `failed: ${password}`,
@@ -5225,14 +5770,22 @@ test('feedback redaction checks original text and structure before masking', asy
       secrets: ['"'],
       privateParts: [opaque],
     },
-    { id: 'json-unicode-password-control', input: unicode, privateParts: [opaque] },
+    {
+      id: 'json-unicode-password-control',
+      input: unicode,
+      privateParts: [opaque],
+    },
     {
       id: 'json-unicode-password-backslash-secret',
       input: unicode,
       secrets: ['\\'],
       privateParts: [opaque],
     },
-    { id: 'object-vault-key-control', input: { vaultKey: opaque }, privateParts: [opaque] },
+    {
+      id: 'object-vault-key-control',
+      input: { vaultKey: opaque },
+      privateParts: [opaque],
+    },
     {
       id: 'object-vault-key-literal',
       input: { vaultKey: opaque },
@@ -5267,7 +5820,11 @@ test('feedback redaction checks original text and structure before masking', asy
       'CARD_PAN',
       'service__api__key',
     ].flatMap((name) => [
-      { id: `prefixed-object-${name}`, input: { [name]: opaque }, privateParts: [opaque] },
+      {
+        id: `prefixed-object-${name}`,
+        input: { [name]: opaque },
+        privateParts: [opaque],
+      },
       {
         id: `prefixed-named-value-${name}`,
         input: { name, value: opaque },
@@ -5278,9 +5835,17 @@ test('feedback redaction checks original text and structure before masking', asy
         input: [name, opaque, 'PrivateTrailingValue'],
         privateParts: [opaque, 'PrivateTrailingValue'],
       },
-      { id: `prefixed-assignment-${name}`, input: `${name}=${opaque}`, privateParts: [opaque] },
+      {
+        id: `prefixed-assignment-${name}`,
+        input: `${name}=${opaque}`,
+        privateParts: [opaque],
+      },
     ]),
-    { id: 'prefixed-tuple-encoded', input: ['GITHUB_%54OKEN', opaque], privateParts: [opaque] },
+    {
+      id: 'prefixed-tuple-encoded',
+      input: ['GITHUB_%54OKEN', opaque],
+      privateParts: [opaque],
+    },
     {
       id: 'prefixed-assignment-masked-label',
       input: `GITHUB_TOKEN=${opaque}`,
@@ -5502,7 +6067,12 @@ test('feedback redaction checks original text and structure before masking', asy
       privateParts: [],
       kept: ['"status":503', 'Useful technical value'],
     },
-    { id: 'tuple-literal', input: tuple, secrets: ['Author'], privateParts: [opaque] },
+    {
+      id: 'tuple-literal',
+      input: tuple,
+      secrets: ['Author'],
+      privateParts: [opaque],
+    },
     {
       id: 'json-tuple-literal',
       input: JSON.stringify(tuple),
@@ -5520,7 +6090,11 @@ test('feedback redaction checks original text and structure before masking', asy
       secrets: ['vault'],
       privateParts: [opaque],
     },
-    { id: 'cookie-control', input: `Cookie: ${opaque}`, privateParts: [opaque] },
+    {
+      id: 'cookie-control',
+      input: `Cookie: ${opaque}`,
+      privateParts: [opaque],
+    },
     {
       id: 'overlapping-bearer-prefix',
       input: `Bearer Bearer ${opaque}`,
@@ -5560,16 +6134,35 @@ test('feedback redaction checks original text and structure before masking', asy
       input: '"/home/Synthetic Owner/first.txt" /Users/PrivateOwner/PrivateLedger.docx',
       privateParts: ['Synthetic Owner', 'PrivateOwner', 'PrivateLedger'],
     },
-    { id: 'cookie-name', input: `Cookie: ${opaque}`, names: ['Cookie'], privateParts: [opaque] },
-    { id: 'cookie-literal', input: `Cookie: ${opaque}`, secrets: ['Cook'], privateParts: [opaque] },
-    { id: 'json-payload-name', input: payload, names: ['payload'], privateParts: [opaque] },
+    {
+      id: 'cookie-name',
+      input: `Cookie: ${opaque}`,
+      names: ['Cookie'],
+      privateParts: [opaque],
+    },
+    {
+      id: 'cookie-literal',
+      input: `Cookie: ${opaque}`,
+      secrets: ['Cook'],
+      privateParts: [opaque],
+    },
+    {
+      id: 'json-payload-name',
+      input: payload,
+      names: ['payload'],
+      privateParts: [opaque],
+    },
     {
       id: 'object-payload-name',
       input: { payload: opaque },
       names: ['payload'],
       privateParts: [opaque],
     },
-    { id: 'query-control', input: `?access_token=${opaque}`, privateParts: [opaque] },
+    {
+      id: 'query-control',
+      input: `?access_token=${opaque}`,
+      privateParts: [opaque],
+    },
     {
       id: 'query-literal',
       input: `?access_token=${opaque}`,
@@ -5595,7 +6188,12 @@ test('feedback redaction checks original text and structure before masking', asy
     },
     {
       id: 'technical-control',
-      input: { status: 503, version: '0.8.0', count: 7, message: 'Engine request failed' },
+      input: {
+        status: 503,
+        version: '0.8.0',
+        count: 7,
+        message: 'Engine request failed',
+      },
       privateParts: [],
     },
     {
@@ -5752,7 +6350,10 @@ test('feedback redaction checks original text and structure before masking', asy
       if (probe.id === 'technical-control') assert.deepEqual(JSON.parse(encoded), probe.input);
     });
   }
-  const redactor = createFeedbackRedactor({ secrets: [], profile: { names: [] } });
+  const redactor = createFeedbackRedactor({
+    secrets: [],
+    profile: { names: [] },
+  });
   for (const name of ['GITHUB_TOKEN', 'password']) assert.deepEqual(redactor.value([name]), [name]);
 });
 
@@ -5773,7 +6374,10 @@ test('feedback redaction advances Unicode overlaps and resets recursive checks b
     { timeout: 3000, maxBuffer: 16_000 },
   );
   const { createFeedbackRedactor } = await import('../src/server/feedback-redaction.ts');
-  const redactor = createFeedbackRedactor({ secrets: ['/', '@'], profile: { names: [] } });
+  const redactor = createFeedbackRedactor({
+    secrets: ['/', '@'],
+    profile: { names: [] },
+  });
   const encoded = Array.from({ length: 4 }).reduce<string>(
     (value) => encodeURIComponent(value),
     '/Users/Synthetic Owner/PrivateLedger.docx',
@@ -5816,7 +6420,10 @@ test('feedback redaction omits a value when personal matching reaches its bound'
 
 test('feedback redaction omits values when classification metadata is a getter', async () => {
   const { createFeedbackRedactor } = await import('../src/server/feedback-redaction.ts');
-  const redactor = createFeedbackRedactor({ secrets: [], profile: { names: [] } });
+  const redactor = createFeedbackRedactor({
+    secrets: [],
+    profile: { names: [] },
+  });
   let invoked = 0;
   const named = { value: 'PrivateNamedValue' };
   const media = { data: 'PrivateBinaryValue', bytes: 'PrivateBytesValue' };
@@ -5898,7 +6505,10 @@ test('rich feedback redaction handles embedded JSON, identifying addresses, enco
           mimeType: 'image/png',
         },
         { type: 'audio', data: 'c3ludGhldGljIGF1ZGlv', mimeType: 'audio/wav' },
-        { type: 'text', text: 'The screenshot request completed after 421 ms.' },
+        {
+          type: 'text',
+          text: 'The screenshot request completed after 421 ms.',
+        },
       ],
     },
     { document: Buffer.from('synthetic-buffer-value') },
@@ -5992,15 +6602,24 @@ test('rich feedback redaction handles embedded JSON, identifying addresses, enco
   const { timeZoneRegion } = await import('../src/shared/date-locale.ts');
   const local = createFeedbackRedactor({
     secrets: [],
-    profile: { names: [], region: timeZoneRegion('America/Los_Angeles') ?? undefined },
+    profile: {
+      names: [],
+      region: timeZoneRegion('America/Los_Angeles') ?? undefined,
+    },
   }).text('Call the clinic at (415) 555-0134 today.');
   assert.ok(!local.includes('555-0134'), local);
   assert.ok(local.includes('Call the clinic'), local);
-  const chained = createFeedbackRedactor({ secrets: [], profile: { names: [] } }).text(
+  const chained = createFeedbackRedactor({
+    secrets: [],
+    profile: { names: [] },
+  }).text(
     `${'a.zz/'.repeat(6000)} then example.com:8443 and example.com./synthetic-chained?q=1 at example.com.`,
   );
   assert.ok(chained.endsWith(' then [host] and [url] at [host].'), chained.slice(-60));
-  const concealedType = createFeedbackRedactor({ secrets: ['image'], profile: { names: [] } });
+  const concealedType = createFeedbackRedactor({
+    secrets: ['image'],
+    profile: { names: [] },
+  });
   assert.ok(
     !JSON.stringify(concealedType.value({ type: 'image', data: 'c3ludGhldGljIGltYWdl' })).includes(
       'c3ludGhldGljIGltYWdl',
@@ -6043,7 +6662,10 @@ test('rich feedback redaction bounds traversal and preserves sanitized Error dia
       stack:
         'Error: Render failed\n    at render (file:///Users/private-owner/Private Project/src/web/app.tsx:13:27)\n    at /home/private-owner/private-project/worker.ts:18:4',
     },
-    tools: Array.from({ length: 1000 }, () => ({ action: 'read', output: 'Useful diagnostic' })),
+    tools: Array.from({ length: 1000 }, () => ({
+      action: 'read',
+      output: 'Useful diagnostic',
+    })),
     binary: new Uint8Array([1, 2, 3]),
   };
   Object.defineProperty(payload, 'privateGetter', {
@@ -6096,7 +6718,10 @@ test('rich feedback redaction bounds traversal and preserves sanitized Error dia
 
 test('rich feedback redaction keeps error classes, frame files, sizes and model names without identity claims', async () => {
   const { createFeedbackRedactor } = await import('../src/server/feedback-redaction.ts');
-  const redactor = createFeedbackRedactor({ secrets: [], profile: { names: [] } });
+  const redactor = createFeedbackRedactor({
+    secrets: [],
+    profile: { names: [] },
+  });
   const flattened = Object.assign(Object.create(null), {
     name: 'JWTExpired',
     message: 'Context of 200000 tokens exceeds the 131072-token limit after 1048576 bytes.',
@@ -6116,7 +6741,11 @@ test('rich feedback redaction keeps error classes, frame files, sizes and model 
       payload: { sub: 'payload-subject' },
       claims: { email: 'claims-value' },
       id_token: 'id-token-value',
-      nested: { JWT: 'jwt-value', accessToken: 'access-value', refresh_token: 'refresh-value' },
+      nested: {
+        JWT: 'jwt-value',
+        accessToken: 'access-value',
+        refresh_token: 'refresh-value',
+      },
       sub: 'subject-value',
       sid: 'session-value',
       jti: 'token-id-value',
@@ -6210,7 +6839,10 @@ test('navigation stays available when a saved script fence cannot reach the insp
     },
   });
   try {
-    await computer.act('recovery', { action: 'open', url: 'https://1.1.1.1/login' });
+    await computer.act('recovery', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
     await computer.act('recovery', {
       action: 'evaluate',
       script: "document.body.dataset.changed = 'synthetic'",
@@ -6264,7 +6896,10 @@ test('failed private entry holds every Pi action until the filled document chang
     },
   });
   try {
-    await computer.act('private', { action: 'open', url: 'https://1.1.1.1/login' });
+    await computer.act('private', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
     await assert.rejects(
       computer.injectCredentials({
         threadId: 'private',
@@ -6288,14 +6923,22 @@ test('failed private entry holds every Pi action until the filled document chang
     await assert.rejects(computer.download!('private', { selector: 'button' }));
     await assert.rejects(computer.control!('private', { type: 'key', key: 'Enter' }));
     await assert.rejects(
-      computer.cardDestinations('private', { number: '#account', expiry: '#account' }),
+      computer.cardDestinations('private', {
+        number: '#account',
+        expiry: '#account',
+      }),
     );
     assert.equal(fixture.pages.get('private')!.entered.length, before);
     failSubmit = false;
     await computer.act('private', { action: 'reload' });
     assert.ok(await computer.screenshot('private'));
     assert.match(
-      (await computer.act('private', { action: 'evaluate', script: 'document.title' })).text,
+      (
+        await computer.act('private', {
+          action: 'evaluate',
+          script: 'document.title',
+        })
+      ).text,
       /Script result/,
     );
     await computer.act('private', { action: 'reload' });
@@ -6350,9 +6993,19 @@ test('a checked browser step is described from its snapshot and runs only on tha
   });
   const page = () => fixture.pages.get('checked')!;
   try {
-    await computer.act('checked', { action: 'open', url: 'https://1.1.1.1/login' });
-    await computer.act('checked', { action: 'fill', selector: '#account', text: 'synthetic' });
-    const search = await computer.currentPage('checked', { action: 'click', selector: '@e3' });
+    await computer.act('checked', {
+      action: 'open',
+      url: 'https://1.1.1.1/login',
+    });
+    await computer.act('checked', {
+      action: 'fill',
+      selector: '#account',
+      text: 'synthetic',
+    });
+    const search = await computer.currentPage('checked', {
+      action: 'click',
+      selector: '@e3',
+    });
     assert.match(search.target!, /^[0-9a-f]{64}$/);
     assert.deepEqual(
       {
@@ -6374,7 +7027,11 @@ test('a checked browser step is described from its snapshot and runs only on tha
       (error) => error instanceof BrowserActionError && error.code === 'browser_target_changed',
     );
     await assert.rejects(
-      computer.act('checked', { ...next, selector: '@e9', expectOrigin: 'https://1.1.1.1' }),
+      computer.act('checked', {
+        ...next,
+        selector: '@e9',
+        expectOrigin: 'https://1.1.1.1',
+      }),
       (error) => error instanceof BrowserActionError && error.code === 'browser_target_changed',
     );
     await assert.rejects(
@@ -6428,7 +7085,10 @@ test('a checked browser step is described from its snapshot and runs only on tha
       (error) => error instanceof BrowserActionError && error.code === 'browser_download_control',
     );
     await assert.rejects(
-      computer.download('checked', { selector: '@e2', expectOrigin: 'https://2.2.2.2' }),
+      computer.download('checked', {
+        selector: '@e2',
+        expectOrigin: 'https://2.2.2.2',
+      }),
       (error) => error instanceof BrowserActionError && error.code === 'browser_target_changed',
     );
     assert.equal(
@@ -6465,8 +7125,12 @@ test('a checked browser step is described from its snapshot and runs only on tha
       script: "document.querySelector('#search').setAttribute('aria-label', 'Delete account')",
     });
     assert.deepEqual(
-      (await computer.currentPage('checked', { action: 'click', selector: `@${searchRef}` }))
-        .controls,
+      (
+        await computer.currentPage('checked', {
+          action: 'click',
+          selector: `@${searchRef}`,
+        })
+      ).controls,
       [{ role: 'textbox', name: 'Delete account' }],
     );
     await assert.rejects(

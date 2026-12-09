@@ -250,8 +250,14 @@ export async function startContainerBrowserWorker(
       id: string,
       signal: AbortSignal,
       screen?: BrowserViewScreen,
+      pickers?: boolean,
     ) => {
-      for await (const { image, origin, page } of computer.view(threadId, signal, screen)) {
+      for await (const { image, origin, page } of computer.view(
+        threadId,
+        signal,
+        screen,
+        pickers,
+      )) {
         await send(
           JSON.stringify(viewFrame.parse({ id, frame: image.toString('base64'), origin, page })) +
             '\n',
@@ -295,7 +301,14 @@ export async function startContainerBrowserWorker(
           if (input.method === 'view') viewing = entry.computer;
           const done = entry.computer.then(async (computer) => {
             if (input.method === 'view')
-              return view(computer, input.threadId, input.id, controller.signal, input.screen);
+              return view(
+                computer,
+                input.threadId,
+                input.id,
+                controller.signal,
+                input.screen,
+                input.pickers,
+              );
             const result = await dispatch(computer, input, controller.signal, upload);
             return input.method === 'download'
               ? download(result as BrowserDownload, input.id, controller.signal)

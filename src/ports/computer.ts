@@ -177,6 +177,7 @@ export interface Computer {
     threadId: string,
     signal: AbortSignal,
     screen?: BrowserViewScreen,
+    pickers?: boolean,
   ): AsyncIterable<BrowserViewFrame>;
   typedLogin?(threadId: string, since: number): Promise<TypedLogin | undefined>;
   screenStatus(threadId: string): {

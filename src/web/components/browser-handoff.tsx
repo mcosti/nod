@@ -416,6 +416,7 @@ export function BrowserHandoff({
     if (left && holder() === shadow.current && controlFor(left) !== controlFor(next)) typeHere();
     fieldRef.current = next;
     setField(next);
+    showTyped();
     if (holder()) focusShadow.current = true;
   }
 
@@ -505,6 +506,15 @@ export function BrowserHandoff({
       : known + typed.current;
   }
 
+  // While the hidden field still holds the typing after a tap, the field above shows it.
+  // It follows every change, also in the middle of a composed word.
+  function showTyped() {
+    const current = fieldRef.current;
+    if (!tapTyping.current || !typed.current || !current || picked(current)) return;
+    if (holder() === shadow.current) return;
+    setFieldValue(typedOver(fieldValueRef.current));
+  }
+
   function send(input: BrowserHandoffInput) {
     queue(aimed(input, fieldRef.current?.id));
   }
@@ -591,6 +601,7 @@ export function BrowserHandoff({
     typed.current = next;
     typedStates.current.push(next);
     lastEdit.current = performance.now();
+    showTyped();
   }
 
   function typing(event: React.SyntheticEvent<HTMLInputElement | HTMLTextAreaElement>) {

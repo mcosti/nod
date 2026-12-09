@@ -7460,6 +7460,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.ok(document.activeElement === hidden[0], 'focus should be on hidden[0]');
         hidden[0].value = '하';
         await act(async () => hidden[0].dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: '하' })));
+        assert.equal(shadow().value, '하', 'the field above the keyboard shows what the hidden field holds');
         await act(async () => hidden[0].dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '하' })));
         await settle();
         const note = shadow();

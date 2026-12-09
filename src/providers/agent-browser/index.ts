@@ -61,6 +61,8 @@ interface BrowserState {
   refVersions: Map<string, number>;
   typed?: { value: string; origin: string; field: number; fresh: boolean; at: number };
   accounts?: { value: string; origin: string; at: number }[];
+  code?: { value: string; added: string[] };
+  coding?: boolean;
   pageSize?: [number, number];
   moved?: number;
   views?: Set<() => void>;
@@ -2561,7 +2563,11 @@ export function createAgentBrowserComputer(options: {
           : undefined;
       await followTabs(state, signal);
       const devtools =
-        aimed || input.type === 'copy' || input.type === 'choose' || input.type === 'code'
+        aimed ||
+        input.type === 'copy' ||
+        input.type === 'choose' ||
+        input.type === 'code' ||
+        (state.coding && (input.type === 'text' || input.type === 'key'))
           ? await inspector(state, signal)
           : undefined;
       const steer = async () => {
@@ -2583,10 +2589,8 @@ export function createAgentBrowserComputer(options: {
             const have = await devtools!.row();
             if (!have) return;
             const code = [...input.text].slice(0, have.length);
-            if (code.length === have.length) {
-              state.secrets.add(code.join(''));
-              await saveState(state);
-            }
+            await devtools!.typedCode();
+            if (remember(state, code.join(''))) await saveState(state);
             const same = (value: string | undefined, index: number) =>
               value?.toLowerCase() === code[index]?.toLowerCase();
             let keep = 0;
@@ -2690,6 +2694,11 @@ export function createAgentBrowserComputer(options: {
         )
           state.aim = { field: aimed, at };
         else if (!(at && state.aim?.field === aimed && state.aim.at === at)) delete state.aim;
+        const typed = state.coding ? await devtools?.typedCode() : undefined;
+        if (typed !== undefined) {
+          if (remember(state, typed)) await saveState(state);
+          return;
+        }
         const read = z
           .tuple([z.string(), z.string(), z.number().nullable()])
           .nullable()
@@ -2728,6 +2737,21 @@ export function createAgentBrowserComputer(options: {
     });
   }
 
+  function remember(state: BrowserState, value: string) {
+    const code = value.trim();
+    const earlier = state.code;
+    if (code.replace(/[^\p{L}\p{N}]/gu, '').length < 4 || code.toLowerCase() === earlier?.value)
+      return false;
+    if (earlier && code.toLowerCase().startsWith(earlier.value))
+      for (const variant of earlier.added) state.secrets.delete(variant);
+    const added = [...new Set([code, code.toUpperCase(), code.toLowerCase()])].filter(
+      (variant) => !state.secrets.has(variant),
+    );
+    for (const variant of added) state.secrets.add(variant);
+    state.code = { value: code.toLowerCase(), added };
+    return true;
+  }
+
   async function typedLogin(id: string, since: number): Promise<TypedLogin | undefined> {
     const state = browsers.get(threadIdentity(id));
     const typed = state?.typed;
@@ -2745,6 +2769,7 @@ export function createAgentBrowserComputer(options: {
       try {
         const page = await devtools.typing([...state.secrets]);
         const field = page?.focus;
+        state.coding = field?.kind === 'code';
         const picker = field?.kind === 'select' || field?.kind === 'date' ? field.id : undefined;
         // Only a view that offers its own list and date pickers closes the page's.
         if (pickers) {

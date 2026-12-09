@@ -205,6 +205,7 @@ const typingScript = (secrets: string[]) => String.raw`(() => {
 const pickScript = (value: string) =>
   `(() => { const node = ${active}; if (!node || node !== globalThis.__nodTyping) return false; const view = document.defaultView; const select = node.tagName === 'SELECT'; if (!select && !(node.tagName === 'INPUT' && ['date', 'time', 'datetime-local', 'month', 'week'].includes(node.type))) return false; const value = ${JSON.stringify(value)}; if (select && ![...node.options].some((option) => option.value === value && !option.disabled)) return false; Object.getOwnPropertyDescriptor((select ? view.HTMLSelectElement : view.HTMLInputElement).prototype, 'value').set.call(node, value); node.dispatchEvent(new view.Event('input', { bubbles: true })); node.dispatchEvent(new view.Event('change', { bubbles: true })); return true; })()`;
 const heldScript = `(() => { const node = ${active}; if (!node) return null; const row = globalThis.__nodRow; const item = row?.includes(node) ? row[0] : node; const ids = (globalThis.__nodFieldIds ??= new WeakMap()); if (!ids.has(item)) { if (!item.matches('input, textarea, select') && !item.isContentEditable) return null; ids.set(item, (globalThis.__nodFieldCount = (globalThis.__nodFieldCount ?? 0) + 1)); } return (globalThis.__nodDocument ??= Math.random().toString(36).slice(2)) + ':' + ids.get(item); })()`;
+const codeScript = `(() => { const node = ${active}; if (!node) return null; const fields = globalThis.__nodRow?.includes(node) ? globalThis.__nodRow : node.tagName === 'INPUT' && (node.getAttribute('autocomplete') ?? '').toLowerCase().includes('one-time-code') ? [node] : null; if (!fields) return null; const kept = (globalThis.__nodPrivateFields ??= new Set()); for (const field of fields) kept.add(field); return fields.map((field) => field.value).join(''); })()`;
 const rowScript = (index?: number) =>
   `(() => { const row = globalThis.__nodRow; if (!row?.every((box) => box.isConnected) || !row.includes(${active})) return null; if (${index === undefined}) return row.map((box) => box.value); const box = row[${index ?? 0}]; if (!box || box.disabled) return null; box.focus(); if (typeof box.select === 'function') try { box.select(); } catch {} return [box.value]; })()`;
 const typingFrame = z.object({
@@ -1065,6 +1066,16 @@ export async function openDevtools(url: string, targetId: string, signal?: Abort
         .safeParse(
           (await everyFrame(rowScript(index), 'focus', false)).find((item) =>
             Array.isArray(item.value),
+          )?.value,
+        );
+      return read.success ? read.data : undefined;
+    },
+    async typedCode() {
+      const read = z
+        .string()
+        .safeParse(
+          (await everyFrame(codeScript, 'focus', false)).find(
+            (item) => typeof item.value === 'string',
           )?.value,
         );
       return read.success ? read.data : undefined;

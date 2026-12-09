@@ -3681,6 +3681,31 @@ describe('native browser controls', { concurrency: 3 }, () => {
           }
           await computer.control!('fields', { type: 'code', text: code });
           await shows(code.toUpperCase());
+          if (name === 'advance' || name === 'letters')
+            assert.doesNotMatch(
+              (await computer.act('fields', { action: 'snapshot' })).text,
+              /textbox "(Digit|Character) \d"[^\n]*: [^\s•]/,
+              name,
+            );
+          if (name === 'letters') {
+            await existingDaemonCommand(socketPath, {
+              action: 'evaluate',
+              script: "document.querySelector('form').requestSubmit()",
+            });
+            await settled(
+              async () =>
+                (
+                  await existingDaemonCommand(socketPath, {
+                    action: 'evaluate',
+                    script: "document.getElementById('code')?.textContent",
+                  })
+                ).result === 'A4B9C1',
+            );
+            assert.match(
+              (await computer.act('fields', { action: 'snapshot' })).text,
+              /^(?![^]*A4B9C1)[^]*\[redacted\]/,
+            );
+          }
           if (name === 'autosubmit')
             assert.match(
               (await computer.act('fields', { action: 'snapshot' })).text,
@@ -3704,6 +3729,14 @@ describe('native browser controls', { concurrency: 3 }, () => {
         });
         await computer.control!('fields', { type: 'code', text: '222222' });
         await shows('4289');
+        const echoed = async (code: string) => {
+          await computer.act('fields', {
+            action: 'open',
+            url: `http://localhost:${port}/done/?code=${code}`,
+          });
+          return (await computer.act('fields', { action: 'snapshot' })).text.includes(code);
+        };
+        assert.equal(await echoed('4289'), false);
 
         for (const [name, fields, value] of [
           ['single', 1, '428913'],
@@ -3718,6 +3751,14 @@ describe('native browser controls', { concurrency: 3 }, () => {
           await computer.control!('fields', { type: 'text', text: '428913' });
           await shows(value);
         }
+        await visit('/code/single/', 1);
+        await focusOn(0, (field) => field.kind === 'code');
+        for (const key of '517602') await computer.control!('fields', { type: 'text', text: key });
+        await shows('517602');
+        assert.deepEqual(
+          [await echoed('517602'), await echoed('5176'), await echoed('517')],
+          [false, true, true],
+        );
         await visit('/code/notcode/', 25);
         for (const [index, label] of [
           [9, 'Adults'],

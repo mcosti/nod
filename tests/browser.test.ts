@@ -2059,10 +2059,19 @@ test('a handoff view never sends a frame painted during private entry', async ()
     await delay(300);
     release.resolve();
     await injected;
+    for (const socket of sockets) paint(socket, 3, 'synthetic-late-frame');
+    await delay(300);
+    for (const socket of sockets) paint(socket, 4, 'synthetic-after-frame');
     await delay(1500);
     controller.abort();
     await collecting;
-    assert.equal(images.includes('synthetic-private-frame'), false, images.join());
+    assert.deepEqual(
+      ['synthetic-private-frame', 'synthetic-late-frame', 'synthetic-after-frame'].map((image) =>
+        images.includes(image),
+      ),
+      [false, false, true],
+      images.join(),
+    );
   } finally {
     release.resolve();
     controller.abort();

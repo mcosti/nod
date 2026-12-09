@@ -56,6 +56,7 @@ interface BrowserState {
   id: string;
   queue: Promise<unknown>;
   injecting: boolean;
+  privateEntries?: number;
   secrets: Set<string>;
   refs: Map<string, BrowserControl>;
   refVersions: Map<string, number>;
@@ -1933,6 +1934,7 @@ export function createAgentBrowserComputer(options: {
       });
     } finally {
       state.injecting = false;
+      state.privateEntries = (state.privateEntries ?? 0) + 1;
     }
   }
 
@@ -2812,6 +2814,7 @@ export function createAgentBrowserComputer(options: {
         await requestDaemon(await daemonSocket(state, signal), { action: 'stream_status' }, signal),
       );
     let latest: (z.infer<typeof streamFrame> & { private: boolean }) | undefined;
+    let entries = state.privateEntries;
     let shownTarget = state.targetId;
     let image: Buffer | undefined;
     let origin: string | undefined;
@@ -2839,7 +2842,9 @@ export function createAgentBrowserComputer(options: {
           const message = JSON.parse(String(event.data));
           const frame = streamFrame.safeParse(message);
           if (!frame.success) return;
-          latest = { ...frame.data, private: state.injecting };
+          const painted = state.injecting || entries !== state.privateEntries;
+          if (!state.injecting) entries = state.privateEntries;
+          latest = { ...frame.data, private: painted };
           wake();
         } catch {
           return;

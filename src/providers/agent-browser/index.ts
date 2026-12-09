@@ -2797,7 +2797,7 @@ export function createAgentBrowserComputer(options: {
       .parse(
         await requestDaemon(await daemonSocket(state, signal), { action: 'stream_status' }, signal),
       );
-    let latest: z.infer<typeof streamFrame> | undefined;
+    let latest: (z.infer<typeof streamFrame> & { private: boolean }) | undefined;
     let shownTarget = state.targetId;
     let image: Buffer | undefined;
     let origin: string | undefined;
@@ -2825,7 +2825,7 @@ export function createAgentBrowserComputer(options: {
           const message = JSON.parse(String(event.data));
           const frame = streamFrame.safeParse(message);
           if (!frame.success) return;
-          latest = frame.data;
+          latest = { ...frame.data, private: state.injecting };
           wake();
         } catch {
           return;
@@ -2894,7 +2894,8 @@ export function createAgentBrowserComputer(options: {
           }
           if (sent) page = (await typing(state, signal, Boolean(pickers))) ?? page;
         }
-        if (frame) {
+        if (frame?.private) image = undefined;
+        else if (frame) {
           image = Buffer.from(frame.data, 'base64');
           const rendered = jpegDimensions(image);
           const scale = frame.metadata.pageScaleFactor;
@@ -2916,9 +2917,10 @@ export function createAgentBrowserComputer(options: {
         if (
           image &&
           (frame || showing !== sent) &&
-          !state.injecting &&
-          !(await privateDocumentOpen(state, signal))
-        ) {
+          (state.injecting || (await privateDocumentOpen(state, signal)))
+        )
+          image = undefined;
+        if (image && (frame || showing !== sent)) {
           const first = !sent;
           sent = showing ?? 'none';
           yield { image, ...(origin ? { origin } : {}), ...(page ? { page } : {}) };

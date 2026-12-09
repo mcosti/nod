@@ -1986,6 +1986,91 @@ test('an aborted live handoff url poll does not kill or fence the browser', asyn
   }
 });
 
+test('a handoff view never sends a frame painted during private entry', async () => {
+  const browser = await transportFixture();
+  const sockets = new Set<Socket>();
+  const streamServer = createHttpServer();
+  const paint = (socket: Socket, seq: number, image: string) => {
+    const payload = Buffer.from(
+      JSON.stringify({
+        type: 'frame',
+        seq,
+        data: Buffer.from(image).toString('base64'),
+        metadata: { deviceWidth: 1280, deviceHeight: 720, pageScaleFactor: 1 },
+      }),
+    );
+    socket.write(
+      Buffer.concat([
+        Buffer.from([0x81, 126, (payload.length >> 8) & 0xff, payload.length & 0xff]),
+        payload,
+      ]),
+    );
+  };
+  streamServer.on('upgrade', (request, socket: Socket) => {
+    const accept = createHash('sha1')
+      .update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write(
+      `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    );
+    sockets.add(socket);
+    socket.on('error', () => {});
+    socket.on('close', () => sockets.delete(socket));
+    paint(socket, 1, 'synthetic-public-frame');
+  });
+  await new Promise<void>((resolve) => streamServer.listen(0, '127.0.0.1', resolve));
+  const address = streamServer.address();
+  assert.ok(address && typeof address !== 'string');
+  browser.setStreamPort(address.port);
+  const entering = deferred();
+  const release = deferred();
+  const controller = new AbortController();
+  try {
+    await browser.computer.act('fixture', { action: 'open', url: 'https://1.1.1.1/login' });
+    const viewer = browser.computer.view!('fixture', controller.signal)[Symbol.asyncIterator]();
+    const first = await viewer.next();
+    assert.equal(String(first.value?.image), 'synthetic-public-frame');
+    const images: string[] = [];
+    const collecting = (async () => {
+      for (;;) {
+        const next = await viewer.next();
+        if (next.done) return;
+        images.push(String(next.value.image));
+      }
+    })();
+    browser.before(async (action) => {
+      if (action === 'cdp_url') {
+        entering.resolve();
+        await release.promise;
+      }
+    });
+    const injected = browser.computer
+      .injectCredentials({
+        threadId: 'fixture',
+        origin: 'https://1.1.1.1',
+        kind: 'password',
+        password: 'Synthetic-vault-password',
+        passwordSelector: '#account',
+      })
+      .catch(() => undefined);
+    await entering.promise;
+    for (const socket of sockets) paint(socket, 2, 'synthetic-private-frame');
+    await delay(300);
+    release.resolve();
+    await injected;
+    await delay(1500);
+    controller.abort();
+    await collecting;
+    assert.equal(images.includes('synthetic-private-frame'), false, images.join());
+  } finally {
+    release.resolve();
+    controller.abort();
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => streamServer.close(() => resolve()));
+    await browser.cleanup();
+  }
+});
+
 for (const failure of ['unknown', 'forged', 'navigation', 'wrong_action', 'cancelled'])
   test(`${failure} browser failure stops the turn without a blocked result`, async () => {
     const controller = new AbortController();

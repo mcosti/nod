@@ -2987,7 +2987,9 @@ test('the phone field never sends Enter from pasted text, deletes one character 
 
 test('a list or date choice from the handoff reaches only the field that still has the focus', async () => {
   const dom = new JSDOM(
-    `<select id="size"><option value="s">Small</option><option value="m">Medium</option><option value="l" disabled>Large</option></select>
+    `<select id="size"><option value="s">Small</option><option value="m">Medium</option><option value="l" disabled>Large</option><optgroup label="Sold out" disabled><option value="xl">Extra large</option></optgroup></select>
+     <select id="zone">${Array.from({ length: 700 }, (_, index) => `<option value="z${index}">Zone ${index}</option>`).join('')}</select>
+     <select id="huge">${Array.from({ length: 1200 }, (_, index) => `<option value="h${index}">Item ${index}</option>`).join('')}</select>
      <input id="day" type="date" min="2026-01-01" max="2026-12-31" value="2026-03-01">
      <input id="name" value="Synthetic owner">`,
     { url: 'https://shop.example.test/order' },
@@ -3021,9 +3023,13 @@ test('a list or date choice from the handoff reaches only the field that still h
           { value: 's', label: 'Small' },
           { value: 'm', label: 'Medium' },
           { value: 'l', label: 'Large', disabled: true },
+          { value: 'xl', label: 'Extra large', disabled: true },
         ],
       ],
     );
+    const zone = await focus('zone');
+    assert.deepEqual([zone?.options?.length, zone?.options?.at(-1)?.value], [700, 'z699']);
+    assert.equal(await focus('huge'), null);
     const size = (await focus('size'))?.id;
     assert.equal(await devtools.held(), size);
     document.querySelector<HTMLElement>('#name')!.focus();
@@ -3035,6 +3041,7 @@ test('a list or date choice from the handoff reaches only the field that still h
     assert.equal(await devtools.held(), undefined);
     await focus('size');
     assert.equal(await devtools.pick('l'), false);
+    assert.equal(await devtools.pick('xl'), false);
     assert.equal(await devtools.pick('absent'), false);
     assert.equal(await devtools.pick('m'), true);
     const day = await focus('day');

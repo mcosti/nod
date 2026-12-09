@@ -79,7 +79,7 @@ export const browserHandoffField = z
           })
           .strict(),
       )
-      .max(300)
+      .max(1000)
       .optional(),
     inputType: z.enum(['date', 'time', 'datetime-local', 'month', 'week']).optional(),
     min: z.string().max(40).optional(),

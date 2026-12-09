@@ -2763,7 +2763,8 @@ test('the focused field a handoff reports never carries a password, a saved valu
      <label>Month<select id="month" autocomplete="cc-exp-month"><option value="01">January</option><option value="03" selected>March</option></select></label>
      <label>Expiry<input id="expiry" type="month" autocomplete="cc-exp" value="2030-06"></label>
      <label>Answer<select id="answer"><option value="a">Synthetic-typed-secret</option><option value="b" selected>Blue</option></select></label>
-     <label>Essay<textarea id="essay"></textarea></label>`,
+     <label>Essay<textarea id="essay"></textarea></label>
+     <label>Reference<input id="formatted" value="4242 4242 4242 4241"></label>`,
     { url: 'https://accounts.example.test/login' },
   );
   const { document } = dom.window;
@@ -2781,7 +2782,7 @@ test('the focused field a handoff reports never carries a password, a saved valu
   const devtools = await openDevtools(inspector.url, 'fixture-target');
   const focused = async (id: string) => {
     document.querySelector<HTMLInputElement>(`#${id}`)!.focus();
-    return (await devtools.typing(['Synthetic-typed-secret']))?.focus;
+    return (await devtools.typing(['Synthetic-typed-secret', '4242424242424241']))?.focus;
   };
   try {
     assert.equal((await devtools.typing([]))?.focus, null);
@@ -2805,6 +2806,7 @@ test('the focused field a handoff reports never carries a password, a saved valu
       ['card', 'text'],
       ['code', 'code'],
       ['note', 'text'],
+      ['formatted', 'text'],
     ] as const) {
       const field = await focused(id);
       assert.deepEqual([field?.kind, field?.value], [kind, '']);

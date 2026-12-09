@@ -29,6 +29,8 @@ const submitsScript = `function (enter) { const node = this.nodeType === 1 ? thi
 const blurScript = `(() => { const node = document.activeElement; if (node && node !== document.body && typeof node.blur === 'function') node.blur(); return ''; })()`;
 const armScript = (privateValue: boolean) =>
   `(() => { const node = ${active}; if (!node || node !== globalThis.__nodFocused) return ''; globalThis.__nodField = node; if (${privateValue}) (globalThis.__nodPrivateFields ??= new Set()).add(node); node.setAttribute('autocomplete', 'off'); if (node.tagName !== 'SELECT') { if (typeof node.select === 'function') node.select(); else document.execCommand('selectAll'); document.execCommand('delete'); } return node.tagName; })()`;
+const secretMatch = (secrets: string[]) =>
+  `((secrets) => { const numbers = secrets.filter(secret => /^\\d{12,19}$/.test(secret)); return value => typeof value === 'string' && (secrets.some(secret => value.includes(secret)) || numbers.some(secret => value.replace(/\\D/g, '').includes(secret))); })(${JSON.stringify(secrets)})`;
 const maskScript = (on: boolean, secrets: string[], allFields: boolean, snapshot: boolean) =>
   `(() => {
     globalThis.__nodMaskObserver?.disconnect();
@@ -60,8 +62,7 @@ const maskScript = (on: boolean, secrets: string[], allFields: boolean, snapshot
     const apply = () => {
     roots = [...new Set([document, ...(scan ? globalThis.__nodRoots ?? [] : []), ...privateFields.map(node => node.getRootNode())])];
     if (scan) for (let index = 0; index < roots.length; index++) for (const node of roots[index].querySelectorAll('*')) if (node.shadowRoot) roots.push(node.shadowRoot);
-    const numbers = secrets.filter(secret => /^\\d{12,19}$/.test(secret));
-    const matches = value => typeof value === 'string' && (secrets.some(secret => value.includes(secret)) || numbers.some(secret => value.replace(/\\D/g, '').includes(secret)));
+    const matches = ${secretMatch(secrets)};
     for (const root of roots) {
       const fields = privateFields.filter(node => node.getRootNode() === root);
       for (const node of new Set([...(scan ? root.querySelectorAll('input,textarea,select') : []), ...fields])) {
@@ -88,7 +89,6 @@ const maskScript = (on: boolean, secrets: string[], allFields: boolean, snapshot
   })()`;
 
 const typingScript = (secrets: string[]) => String.raw`(() => {
-    const secrets = ${JSON.stringify(secrets)};
     const view = document.defaultView;
     const vaulted = globalThis.__nodPrivateFields ?? new Set();
     const passwords = (globalThis.__nodPasswords ??= new WeakSet());
@@ -130,7 +130,7 @@ const typingScript = (secrets: string[]) => String.raw`(() => {
       if (!ids.has(item)) ids.set(item, (globalThis.__nodFieldCount = (globalThis.__nodFieldCount ?? 0) + 1));
       return mark + ':' + ids.get(item);
     };
-    const leaks = (value) => secrets.some((secret) => value.includes(secret));
+    const leaks = ${secretMatch(secrets)};
     const hidden = (value) => vaulted.has(node) || /cc-|one-time-code|password/.test(says(node, 'autocomplete')) || leaks(value);
     const text = (value) => hidden(value) ? { value: '' } : value.length > 4096 ? { value: '', truncated: true } : { value };
     const field = (kind, extra) => {

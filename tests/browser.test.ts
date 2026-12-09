@@ -3617,11 +3617,13 @@ describe('native browser controls', { concurrency: 3 }, () => {
         const kind = path.endsWith('.css') ? 'css' : path.endsWith('.js') ? 'javascript' : 'html';
         response.setHeader('content-type', `text/${kind}`);
         response.end(
-          path === '/framed' || path === '/opaque'
-            ? `<body style="margin:0"><iframe src="${path === '/framed' ? `http://127.0.0.1:${port}/fields/` : "data:text/html,<label>Email <input type='email'></label>"}" style="margin:40px 0 0 60px;width:900px;height:800px;border:4px solid"></iframe>`
-            : await readFile(join(pages, path.endsWith('/') ? `${path}index.html` : path)).catch(
-                () => '',
-              ),
+          path === '/framed' || path === '/opaque' || path === '/nested'
+            ? `<body style="margin:0"><iframe src="${path === '/framed' ? `http://127.0.0.1:${port}/fields/` : path === '/nested' ? '/middle' : "data:text/html,<label>Email <input type='email'></label>"}" style="margin:40px 0 0 60px;width:900px;height:800px;border:4px solid"></iframe>`
+            : path === '/middle'
+              ? '<body style="margin:0"><iframe src="/fields/" style="margin:30px 0 0 20px;width:900px;height:800px;border:0"></iframe>'
+              : await readFile(join(pages, path.endsWith('/') ? `${path}index.html` : path)).catch(
+                  () => '',
+                ),
         );
       });
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -3715,6 +3717,17 @@ describe('native browser controls', { concurrency: 3 }, () => {
         assert.equal(email.host, `127.0.0.1:${port}`);
         assert.equal(email.label, 'Email');
         assert.ok(email.box && email.box[0] > 60 / 1440 && email.box[1] > 40 / 900);
+        await visit('/nested', 8);
+        const nested = await focusOn(0, (field) => field.kind === 'email');
+        assert.deepEqual(
+          [
+            Math.round((nested.box![0] - email.box![0]) * 1440),
+            Math.round((nested.box![1] - email.box![1]) * 900),
+          ],
+          [20, 30],
+        );
+        await visit('/framed', 8);
+        await focusOn(0, (field) => field.kind === 'email');
         await computer.control!('fields', { type: 'text', text: 'ada@example.test' });
         await settled(() => page?.focus?.value === 'ada@example.test');
         await focusOn(1, (field) => field.kind === 'password');

@@ -2560,6 +2560,7 @@ export function createAgentBrowserComputer(options: {
           if (at !== aimed && !(at && state.aim?.field === aimed && state.aim.at === at))
             return poke();
         }
+        if (input.type === 'choose' || input.type === 'code') delete state.aim;
         if (input.type === 'choose') {
           if (!(await devtools!.pick(input.value)))
             throw new Error('The field is no longer selected.');
@@ -2644,6 +2645,7 @@ export function createAgentBrowserComputer(options: {
           await requestDaemon(socket, { action: 'press', key: input.key }, signal);
         if (input.type !== 'mouse' || input.event === 'up') {
           if (input.type === 'mouse') {
+            delete state.aim;
             delete state.picker;
             state.taps = (state.taps ?? 0) + 1;
           }

@@ -3722,6 +3722,25 @@ describe('native browser controls', { concurrency: 3 }, () => {
         );
         await existingDaemonCommand(socketPath, {
           action: 'evaluate',
+          script:
+            "document.querySelector('[name=guests]').value = ''; document.querySelector('[name=phone]').addEventListener('input', () => document.querySelector('[name=guests]').focus(), { once: true })",
+        });
+        const advancing = await focusOn(2, (field) => field.kind === 'tel');
+        await computer.control!('fields', { type: 'text', text: '6', field: advancing.id });
+        await focusOn(3, (field) => field.kind === 'numeric');
+        await computer.control!('fields', { type: 'text', text: '9', field: advancing.id });
+        assert.deepEqual(
+          (
+            await existingDaemonCommand(socketPath, {
+              action: 'evaluate',
+              script:
+                "['phone', 'guests'].map((name) => document.querySelector(`[name=${name}]`).value)",
+            })
+          ).result,
+          ['5556', ''],
+        );
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
           script: "document.querySelector('textarea').value = 'long '.repeat(1000)",
         });
         const note = await focusOn(7, (field) => !!field.multiline);

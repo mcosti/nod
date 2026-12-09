@@ -103,6 +103,8 @@ export function BrowserHandoff({
   const freshField = useRef(false);
   const typedLast = useRef(false);
   const composed = useRef(false);
+  const composing = useRef(false);
+  const tapTyping = useRef(false);
   const focusShadow = useRef(false);
   const opening = useRef(0);
   const awaited = useRef(false);
@@ -337,7 +339,7 @@ export function BrowserHandoff({
   }
 
   function handShadow() {
-    if (!focusShadow.current || !shadow.current) return;
+    if (!focusShadow.current || !shadow.current || composing.current) return;
     window.clearTimeout(handing.current);
     const wait = opening.current - performance.now();
     if (wait > 0) {
@@ -345,6 +347,22 @@ export function BrowserHandoff({
       return;
     }
     focusShadow.current = false;
+    const current = fieldRef.current;
+    const from = holder();
+    if (from && from !== shadow.current) {
+      // Keys typed right after the tap reached the page through the hidden field.
+      // The field above the keyboard starts from them.
+      if (tapTyping.current && typed.current && current && !picked(current)) {
+        const known = fieldValueRef.current;
+        const value = known.endsWith(typed.current) ? known : known + typed.current;
+        fieldValueRef.current = current.row ? codeInput(value, current.length).text : value;
+        setFieldValue(fieldValueRef.current);
+        freshField.current = false;
+        typedLast.current = true;
+      }
+      forget();
+    }
+    tapTyping.current = false;
     shadow.current.focus({ preventScroll: true });
     if (fieldRef.current && picked(fieldRef.current))
       try {
@@ -461,8 +479,10 @@ export function BrowserHandoff({
       })
     ) {
       const current = fieldRef.current;
-      if (awaited.current) typeHere();
-      else if (current && document.activeElement !== shadow.current) {
+      if (awaited.current) {
+        typeHere();
+        tapTyping.current = true;
+      } else if (current && document.activeElement !== shadow.current) {
         if (picked(current)) opening.current = 0;
         else typeHere();
         focusShadow.current = true;
@@ -1028,6 +1048,13 @@ export function BrowserHandoff({
               autoCorrect: 'off',
               spellCheck: false,
               onInput: typing,
+              onCompositionStart: () => {
+                composing.current = true;
+              },
+              onCompositionEnd: () => {
+                composing.current = false;
+                window.setTimeout(handShadow);
+              },
               onKeyDown: typingKey,
             } as const;
             return kind === 'text' ? (

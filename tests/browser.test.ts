@@ -7175,6 +7175,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           await act(async () => hidden[0].dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: value })));
           assert.equal(hidden[0].value, value);
         }
+        await act(async () => hidden[0].dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '하' })));
         await settle();
         assert.deepEqual(received, [
           { type: 'text', text: 'ㅎ' },
@@ -7195,7 +7196,35 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           { type: 'key', key: 'Backspace', field: 'synthetic:6' },
           { type: 'text', text: '한', field: 'synthetic:6' },
         ]);
-        await show({ fields, focus: null, taps: 7 });
+        await tap(frame, 50, 50);
+        assert.ok(document.activeElement === hidden[0], 'focus should be on hidden[0]');
+        received.length = 0;
+        await act(async () => hidden[0].dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+        hidden[0].value = 'ㅎ';
+        await act(async () => hidden[0].dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: 'ㅎ' })));
+        frame = await show({ fields, focus: { id: 'synthetic:7', kind: 'text', label: 'Note', host: 'accounts.example.test', value: '' }, taps: 7 });
+        await keyboardUp();
+        await settle();
+        assert.ok(document.activeElement === hidden[0], 'focus should be on hidden[0]');
+        hidden[0].value = '하';
+        await act(async () => hidden[0].dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: '하' })));
+        await act(async () => hidden[0].dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '하' })));
+        await settle();
+        const note = shadow();
+        assert.ok(document.activeElement === note, 'focus should be on note');
+        assert.equal(note.value, '하');
+        await compose(note, ['하ㄴ', '한']);
+        assert.equal(note.value, '한');
+        assert.deepEqual(received, [
+          { type: 'text', text: 'ㅎ' },
+          { type: 'key', key: 'Backspace' },
+          { type: 'text', text: '하' },
+          { type: 'text', text: 'ㄴ', field: 'synthetic:7' },
+          { type: 'key', key: 'Backspace', field: 'synthetic:7' },
+          { type: 'key', key: 'Backspace', field: 'synthetic:7' },
+          { type: 'text', text: '한', field: 'synthetic:7' },
+        ]);
+        await show({ fields, focus: null, taps: 8 });
         assert.ok(document.activeElement === document.body, 'focus should be on document.body');
         received.length = 0;
         await touch(frame, 'touchstart', 50, 80);

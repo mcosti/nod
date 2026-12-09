@@ -20,6 +20,7 @@ import { availableParallelism, hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import test, { describe } from 'node:test';
 import type { Static } from '@sinclair/typebox';
 import pg from 'pg';
@@ -28,6 +29,7 @@ import {
   BrowserActionError,
   type BrowserAction,
   type BrowserViewFrame,
+  type BrowserViewScreen,
   type Computer,
   type TypedLogin,
 } from '../src/ports/computer.ts';
@@ -45,6 +47,7 @@ import {
 } from '../src/providers/agent-browser/screens.ts';
 import { RuntimeTimeLimitError, runProcess } from '../src/providers/process.ts';
 import { containerBrowserOptions } from '../src/providers/container-browser/config.ts';
+import { JSDOM } from 'jsdom';
 import { openDevtools } from '../src/providers/agent-browser/devtools.ts';
 import { createBridgeComputer } from '../src/providers/container-browser/client.ts';
 import { browserNamespace } from '../src/providers/container-browser/index.ts';
@@ -54,6 +57,7 @@ import {
   type BrowserResponse,
 } from '../src/providers/container-browser/protocol.ts';
 import { startContainerBrowserWorker } from '../src/providers/container-browser/worker.ts';
+import type { BrowserHandoffPage } from '../src/shared/browser-handoff.ts';
 import { createAgentRuntime } from '../src/runtime/index.ts';
 import { toolDefinitions } from '../src/runtime/tools.ts';
 import {
@@ -108,7 +112,9 @@ test(
     let locked = false;
     let fail = false;
     let pageShown = true;
-    let onView: ((signal: AbortSignal) => AsyncGenerator<BrowserViewFrame>) | undefined;
+    let onView:
+      | ((signal: AbortSignal, screen?: BrowserViewScreen) => AsyncGenerator<BrowserViewFrame>)
+      | undefined;
     let onCapture: (() => Promise<void>) | undefined;
     const captures: string[] = [];
     const controls: unknown[] = [];
@@ -149,10 +155,10 @@ test(
           typedLoginReads.push([id, since]);
           return typedLogin;
         },
-        view: async function* (_id, signal) {
+        view: async function* (_id, signal, screen) {
           if (!pageShown) return;
           if (onView) {
-            yield* onView(signal);
+            yield* onView(signal, screen);
             return;
           }
           yield { image: Buffer.from('synthetic-live-frame') };
@@ -289,7 +295,7 @@ test(
       assert.equal(frames[0].subarray(4).toString(), 'synthetic-live-frame');
       assert.deepEqual(controls, [
         [next.id, click],
-        [next.id, { action: 'back' }],
+        [next.id, { action: 'back', handoff: true }],
       ]);
       const copied = await post('/api/browser-handoff', { inputs: [{ type: 'copy' }] });
       assert.equal(copied.statusCode, 200);
@@ -307,11 +313,28 @@ test(
       ]);
       const viewId = `fixture-${randomUUID()}`;
       let yieldedSecondFrame = false;
-      onView = async function* (signal) {
+      const handoffPage: BrowserHandoffPage = {
+        fields: [[0.1, 0.2, 0.3, 0.05]],
+        focus: {
+          id: 'synthetic:1',
+          kind: 'password',
+          label: 'Password',
+          host: 'accounts.example.test',
+          value: '',
+        },
+      };
+      const viewScreens: unknown[] = [];
+      onView = async function* (signal, screen) {
+        viewScreens.push(screen);
         try {
-          yield { image: Buffer.from('first-frame'), origin: 'https://accounts.example.test' };
+          yield {
+            image: Buffer.from('first-frame'),
+            origin: 'https://accounts.example.test',
+            page: handoffPage,
+          };
           yieldedSecondFrame = true;
-          yield { image: Buffer.from('second-frame') };
+          yield { image: Buffer.from('second-frame'), page: handoffPage };
+          yield { image: Buffer.from('third-frame'), page: { ...handoffPage, focus: null } };
           await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
         } finally {
           oldViewClosed.resolve();
@@ -320,7 +343,7 @@ test(
       const oldViewClosed = deferred();
       const frameController = new AbortController();
       const frameStream = await app.inject({
-        url: `/api/browser-handoff/stream?turnId=${nextTurnId}&view=${viewId}`,
+        url: `/api/browser-handoff/stream?turnId=${nextTurnId}&view=${viewId}&width=390&height=700`,
         headers,
         payloadAsStream: true,
         signal: frameController.signal,
@@ -356,12 +379,22 @@ test(
         assert.equal(heartbeat.done, false);
         assert.deepEqual(Buffer.from(heartbeat.value), Buffer.alloc(4));
         assert.equal(yieldedSecondFrame, false);
+        assert.deepEqual(viewScreens, [{ width: 390, height: 700 }]);
         assert.deepEqual((await post('/api/browser-handoff/frame-ack', { view: viewId })).json(), {
           ok: true,
           origin: 'https://accounts.example.test',
+          page: handoffPage,
         });
         assert.equal(await readFrame(), 'second-frame');
         assert.equal(yieldedSecondFrame, true);
+        assert.deepEqual((await post('/api/browser-handoff/frame-ack', { view: viewId })).json(), {
+          ok: true,
+        });
+        assert.equal(await readFrame(), 'third-frame');
+        assert.deepEqual((await post('/api/browser-handoff/frame-ack', { view: viewId })).json(), {
+          ok: true,
+          page: { ...handoffPage, focus: null },
+        });
       } finally {
         frameController.abort();
         await oldViewClosed.promise;
@@ -2001,6 +2034,7 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
   let allowInput: Promise<void> | undefined;
   let inputSignal: AbortSignal | undefined;
   const viewSignals: AbortSignal[] = [];
+  const viewScreens: unknown[] = [];
   let disposals = 0;
   const computer: Computer = {
     ...syntheticComputer(),
@@ -2020,9 +2054,14 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
       inputs.push(input);
       if (input.type === 'copy') return 'Synthetic selected text';
     },
-    view: async function* (_id, signal) {
+    view: async function* (_id, signal, screen) {
       viewSignals.push(signal);
-      yield { image: Buffer.from('first frame'), origin: 'https://accounts.example.test' };
+      viewScreens.push(screen);
+      yield {
+        image: Buffer.from('first frame'),
+        origin: 'https://accounts.example.test',
+        page: { fields: [[0, 0, 0.5, 0.1]], focus: null },
+      };
       while (inputs.length < initialInputs.length && !signal.aborted) await delay(5);
       yield { image: Buffer.from('second frame') };
       await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
@@ -2033,9 +2072,14 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     const client = fixture.client('/synthetic/live-view');
     const frames: string[] = [];
     const origins: Array<string | undefined> = [];
-    for await (const frame of client.view!('task', new AbortController().signal)) {
+    const pages: unknown[] = [];
+    for await (const frame of client.view!('task', new AbortController().signal, {
+      width: 390,
+      height: 700,
+    })) {
       frames.push(String(frame.image));
       origins.push(frame.origin);
+      pages.push(frame.page);
       if (frames.length === 1) {
         await Promise.all(
           initialInputs.map(async (input, index) => {
@@ -2047,6 +2091,8 @@ test('a live view acknowledges applied input or fails', { timeout: 10_000 }, asy
     }
     assert.deepEqual(frames, ['first frame', 'second frame']);
     assert.deepEqual(origins, ['https://accounts.example.test', undefined]);
+    assert.deepEqual(pages, [{ fields: [[0, 0, 0.5, 0.1]], focus: null }, undefined]);
+    assert.deepEqual(viewScreens, [{ width: 390, height: 700 }]);
     assert.deepEqual(inputs, initialInputs);
     await assert.rejects(client.control!('task', { type: 'text', text: 'late' }), /not open/);
     const controller = new AbortController();
@@ -2699,6 +2745,164 @@ test('a password typed through the handoff in several pauses hides only the fini
   }
 });
 
+test('the focused field a handoff reports never carries a password, a saved value or a known secret', async () => {
+  const dom = new JSDOM(
+    `<label>Email<input id="email" type="email" value="owner@example.test"></label>
+     <label>Password<input id="password" type="password" value="Synthetic-password"></label>
+     <label>Saved<input id="saved" value="Synthetic saved value"></label>
+     <label>Card<input id="card" autocomplete="cc-number" value="4111 1111 1111 1111"></label>
+     <label>Code<input id="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" value="482913"></label>
+     <label>Note<input id="note" value="before Synthetic-typed-secret after"></label>
+     <label>Hint: Synthetic-typed-secret<input id="hinted" value="plain"></label>
+     <label>Month<select id="month" autocomplete="cc-exp-month"><option value="01">January</option><option value="03" selected>March</option></select></label>
+     <label>Expiry<input id="expiry" type="month" autocomplete="cc-exp" value="2030-06"></label>
+     <label>Answer<select id="answer"><option value="a">Synthetic-typed-secret</option><option value="b" selected>Blue</option></select></label>
+     <label>Essay<textarea id="essay"></textarea></label>`,
+    { url: 'https://accounts.example.test/login' },
+  );
+  const { document } = dom.window;
+  const isolated: Record<string, unknown> = {
+    __nodPrivateFields: new Set([document.querySelector('#saved')]),
+  };
+  const inspector = await fakeDevtools({
+    document: 'loader-synthetic',
+    frames: [{ id: 'main', session: 'page', origin: 'https://accounts.example.test' }],
+    frameOf: {},
+    values: new Map(),
+    evaluate: (expression) =>
+      new Function('document', 'globalThis', `return ${expression}`)(document, isolated),
+  });
+  const devtools = await openDevtools(inspector.url, 'fixture-target');
+  const focused = async (id: string) => {
+    document.querySelector<HTMLInputElement>(`#${id}`)!.focus();
+    return (await devtools.typing(['Synthetic-typed-secret']))?.focus;
+  };
+  try {
+    assert.equal((await devtools.typing([]))?.focus, null);
+    assert.deepEqual(await focused('email'), {
+      id: (await focused('email'))!.id,
+      kind: 'email',
+      label: 'Email',
+      host: 'accounts.example.test',
+      value: 'owner@example.test',
+    });
+    const password = await focused('password');
+    assert.deepEqual([password?.kind, password?.value], ['password', '']);
+    document.querySelector<HTMLInputElement>('#password')!.type = 'text';
+    const revealed = await focused('password');
+    assert.deepEqual(
+      [revealed?.id, revealed?.kind, revealed?.value],
+      [password?.id, 'password', ''],
+    );
+    for (const [id, kind] of [
+      ['saved', 'text'],
+      ['card', 'text'],
+      ['code', 'code'],
+      ['note', 'text'],
+    ] as const) {
+      const field = await focused(id);
+      assert.deepEqual([field?.kind, field?.value], [kind, '']);
+    }
+    const hinted = await focused('hinted');
+    assert.deepEqual([hinted?.label, hinted?.value], ['', 'plain']);
+    const month = await focused('month');
+    assert.deepEqual([month?.kind, month?.value, month?.options?.length], ['select', '', 2]);
+    const expiry = await focused('expiry');
+    assert.deepEqual([expiry?.kind, expiry?.value], ['date', '']);
+    assert.deepEqual((await focused('answer'))?.options, [{ value: 'b', label: 'Blue' }]);
+    document.querySelector<HTMLTextAreaElement>('#essay')!.value = 'long '.repeat(1000);
+    const essay = await focused('essay');
+    assert.deepEqual([essay?.value, essay?.truncated], ['', true]);
+    assert.equal(
+      /Synthetic-password|Synthetic saved value|4111|482913|Synthetic-typed-secret|2030-06/.test(
+        JSON.stringify(
+          await Promise.all(
+            ['password', 'saved', 'card', 'code', 'note', 'hinted', 'expiry', 'answer'].map(
+              focused,
+            ),
+          ),
+        ),
+      ),
+      false,
+    );
+  } finally {
+    devtools.close();
+    await inspector.close();
+    dom.window.close();
+  }
+});
+
+test('a list or date choice from the handoff reaches only the field that still has the focus', async () => {
+  const dom = new JSDOM(
+    `<select id="size"><option value="s">Small</option><option value="m">Medium</option><option value="l" disabled>Large</option></select>
+     <input id="day" type="date" min="2026-01-01" max="2026-12-31" value="2026-03-01">
+     <input id="name" value="Synthetic owner">`,
+    { url: 'https://shop.example.test/order' },
+  );
+  const { document } = dom.window;
+  const changed: string[] = [];
+  document.addEventListener('change', (event) => {
+    const field = event.target as HTMLInputElement;
+    changed.push(`${field.id}=${field.value}`);
+  });
+  const isolated: Record<string, unknown> = {};
+  const inspector = await fakeDevtools({
+    document: 'loader-synthetic',
+    frames: [{ id: 'main', session: 'page', origin: 'https://shop.example.test' }],
+    frameOf: {},
+    values: new Map(),
+    evaluate: (expression) =>
+      new Function('document', 'globalThis', `return ${expression}`)(document, isolated),
+  });
+  const devtools = await openDevtools(inspector.url, 'fixture-target');
+  const focus = async (id: string) => {
+    document.querySelector<HTMLElement>(`#${id}`)!.focus();
+    return (await devtools.typing([]))?.focus;
+  };
+  try {
+    assert.deepEqual(
+      [(await focus('size'))?.kind, (await focus('size'))?.options],
+      [
+        'select',
+        [
+          { value: 's', label: 'Small' },
+          { value: 'm', label: 'Medium' },
+          { value: 'l', label: 'Large', disabled: true },
+        ],
+      ],
+    );
+    const size = (await focus('size'))?.id;
+    assert.equal(await devtools.held(), size);
+    document.querySelector<HTMLElement>('#name')!.focus();
+    const unreported = await devtools.held();
+    assert.ok(unreported && unreported !== size);
+    assert.equal((await focus('name'))?.id, unreported);
+    document.body.focus();
+    document.querySelector<HTMLElement>('#name')!.blur();
+    assert.equal(await devtools.held(), undefined);
+    await focus('size');
+    assert.equal(await devtools.pick('l'), false);
+    assert.equal(await devtools.pick('absent'), false);
+    assert.equal(await devtools.pick('m'), true);
+    const day = await focus('day');
+    assert.deepEqual(
+      [day?.kind, day?.inputType, day?.min, day?.max, day?.value],
+      ['date', 'date', '2026-01-01', '2026-12-31', '2026-03-01'],
+    );
+    assert.equal(await devtools.pick('2026-06-15'), true);
+    document.querySelector<HTMLElement>('#size')!.focus();
+    assert.equal(await devtools.pick('s'), false);
+    await focus('name');
+    assert.equal(await devtools.pick('Synthetic other'), false);
+    assert.deepEqual(changed, ['size=m', 'day=2026-06-15']);
+    assert.equal(document.querySelector<HTMLInputElement>('#name')!.value, 'Synthetic owner');
+  } finally {
+    devtools.close();
+    await inspector.close();
+    dom.window.close();
+  }
+});
+
 describe('native browser controls', { concurrency: 3 }, () => {
   test(
     'a private sign-in works in a session whose window is behind another session window',
@@ -3266,6 +3470,296 @@ describe('native browser controls', { concurrency: 3 }, () => {
         }
       } finally {
         inspector?.close();
+        await computer.dispose();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test(
+    'a native handoff reports fields across origins, picks from lists, fills rows of code boxes and lays the page out for a phone',
+    { skip: process.env.NOD_TEST_NATIVE_DOWNLOAD !== 'true', timeout: 240_000 },
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'nod-fields-native-'));
+      const pages = fileURLToPath(new URL('./fixtures/handoff', import.meta.url));
+      const server = createHttpServer(async (request, response) => {
+        const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+        const kind = path.endsWith('.css') ? 'css' : path.endsWith('.js') ? 'javascript' : 'html';
+        response.setHeader('content-type', `text/${kind}`);
+        response.end(
+          path === '/framed' || path === '/opaque'
+            ? `<body style="margin:0"><iframe src="${path === '/framed' ? `http://127.0.0.1:${port}/fields/` : "data:text/html,<label>Email <input type='email'></label>"}" style="margin:40px 0 0 60px;width:900px;height:800px;border:4px solid"></iframe>`
+            : await readFile(join(pages, path.endsWith('/') ? `${path}index.html` : path)).catch(
+                () => '',
+              ),
+        );
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const { port } = address;
+      let socketPath = '';
+      const computer = createAgentBrowserComputer({
+        ...(process.platform === 'linux'
+          ? containerBrowserOptions(directory)
+          : {
+              dataRoot: directory,
+              browserExecutable: process.env.NOD_TEST_BROWSER_EXECUTABLE,
+              headless: true,
+              viewport: { width: 1440, height: 900 },
+            }),
+        privateNetwork: true,
+        daemonCommand: async (path, command, signal, timeoutMs) => {
+          socketPath = path;
+          return existingDaemonCommand(path, command, signal, timeoutMs);
+        },
+      });
+      const controller = new AbortController();
+      let page: BrowserHandoffPage | undefined;
+      let picture: Buffer | undefined;
+      let viewing: Promise<void> | undefined;
+      const settled = async <Value>(
+        read: () => Value | false | null | undefined | '' | Promise<Value>,
+        attempts = 160,
+      ) => {
+        for (let attempt = 0; attempt < attempts; attempt++) {
+          const value = await read();
+          if (value) return value;
+          await delay(50);
+        }
+        throw new Error(`The handoff page did not settle: ${JSON.stringify(page)}`);
+      };
+      const visit = async (path: string, fields: number) => {
+        await computer.act('fields', { action: 'open', url: `http://localhost:${port}${path}` });
+        viewing ??= (async () => {
+          for await (const frame of computer.view!('fields', controller.signal))
+            ({ page, image: picture } = frame);
+        })();
+        await settled(() => !page?.focus && page?.fields.length === fields);
+      };
+      const focusOn = async (
+        index: number,
+        wanted: (field: NonNullable<BrowserHandoffPage['focus']>) => boolean,
+      ) => {
+        for (let attempt = 0; ; attempt++) {
+          const [left, top, width, height] = page!.fields[index]!;
+          const at = { x: left + width / 2, y: top + height / 2 };
+          for (const event of ['move', 'down', 'up'] as const)
+            await computer.control!('fields', { type: 'mouse', event, ...at });
+          const field = await settled(
+            () => page?.focus && wanted(page.focus) && page.focus,
+            20,
+          ).catch((error) => {
+            if (attempt === 4) throw error;
+          });
+          if (field) return field;
+        }
+      };
+      const shows = (value: string) =>
+        settled(
+          async () =>
+            (
+              await existingDaemonCommand(socketPath, {
+                action: 'evaluate',
+                script: `(() => { const inner = document.querySelector('iframe')?.contentDocument ?? document; const code = inner.getElementById('code'); return code?.value ?? (code?.textContent || document.querySelector('code-boxes')?.read() || [...inner.querySelectorAll('input.box')].map((box) => box.value).join('')); })()`,
+              })
+            ).result === value,
+        );
+      try {
+        await visit('/opaque', 1);
+        assert.equal((await focusOn(0, (field) => field.kind === 'email')).host, '');
+        await visit('/framed', 8);
+        const email = await focusOn(0, (field) => field.kind === 'email');
+        assert.equal(email.host, `127.0.0.1:${port}`);
+        assert.equal(email.label, 'Email');
+        assert.ok(email.box && email.box[0] > 60 / 1440 && email.box[1] > 40 / 900);
+        await computer.control!('fields', { type: 'text', text: 'ada@example.test' });
+        await settled(() => page?.focus?.value === 'ada@example.test');
+        await focusOn(1, (field) => field.kind === 'password');
+        await computer.control!('fields', { type: 'text', text: 'synthetic-passphrase' });
+        const list = await focusOn(4, (field) => field.kind === 'select');
+        assert.equal(list.label, 'Size');
+        assert.equal(JSON.stringify(page).includes('synthetic-passphrase'), false);
+        assert.deepEqual(
+          list.options?.map((option) => option.label),
+          ['Choose a size', 'Small', 'Medium', 'Large', 'Extra large'],
+        );
+        await computer.control!('fields', { type: 'choose', value: 'l' });
+        await settled(() => page?.focus?.value === 'l');
+        await assert.rejects(
+          computer.control!('fields', { type: 'choose', value: 'xl' }),
+          /no longer selected/,
+        );
+        await computer.control!('fields', { type: 'key', key: 'Tab' });
+        const day = await settled(() => page?.focus?.kind === 'date' && page.focus);
+        assert.deepEqual([day.inputType, day.min, day.max], ['date', '2030-01-01', '2030-12-31']);
+        await computer.control!('fields', { type: 'choose', value: '2030-06-01' });
+        await settled(() => page?.focus?.value === '2030-06-01');
+
+        for (const name of [
+          'advance',
+          'autosubmit',
+          'beforeinput',
+          'delayed',
+          'groups',
+          'keycode',
+          'letters',
+          'masked',
+          'rtl',
+          'shadow',
+          'spasubmit',
+          'frame',
+        ]) {
+          await visit(`/code/${name}/`, 6);
+          const row = await focusOn(0, (field) => !!field.row);
+          assert.deepEqual(
+            [row.kind, row.length, row.value, row.masked],
+            ['code', 6, '', name === 'masked' ? true : undefined],
+            name,
+          );
+          const code = name === 'letters' ? 'a4b9c1' : '428913';
+          if (name === 'advance') {
+            await computer.control!('fields', { type: 'code', text: '4289' });
+            await computer.control!('fields', { type: 'code', text: '77' });
+          }
+          await computer.control!('fields', { type: 'code', text: code });
+          await shows(code.toUpperCase());
+          if (name === 'autosubmit')
+            assert.match(
+              (await computer.act('fields', { action: 'snapshot' })).text,
+              /^(?![^]*428913)[^]*\[redacted\]/,
+            );
+        }
+        assert.ok(page?.focus?.row);
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script: "setTimeout(() => { location.href = '/fields/'; }, 1200)",
+        });
+        await settled(() => !page?.focus && page?.fields.length === 8);
+        await visit('/code/advance/', 6);
+        const boxes = await focusOn(0, (field) => !!field.row);
+        await computer.control!('fields', { type: 'code', text: '4289', field: boxes.id });
+        await shows('4289');
+        await computer.control!('fields', { type: 'code', text: '111111', field: 'stale:1' });
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script: 'document.activeElement.blur()',
+        });
+        await computer.control!('fields', { type: 'code', text: '222222' });
+        await shows('4289');
+
+        for (const [name, fields, value] of [
+          ['single', 1, '428913'],
+          ['formatted', 1, '428 913'],
+          ['controlled', 1, '428913'],
+          ['prefix', 1, 'G-428913'],
+          ['overlay', 1, '428913'],
+          ['nomax', 6, '428913'],
+        ] as const) {
+          await visit(`/code/${name}/`, fields);
+          assert.equal((await focusOn(0, () => true)).row, undefined, name);
+          await computer.control!('fields', { type: 'text', text: '428913' });
+          await shows(value);
+        }
+        await visit('/code/notcode/', 25);
+        for (const [index, label] of [
+          [9, 'Adults'],
+          [13, 'Monday'],
+          [18, 'Check 1'],
+          [21, 'Initial'],
+        ] as const)
+          assert.equal((await focusOn(index, (field) => field.label === label)).row, undefined);
+
+        const { loadImage } = await import('@napi-rs/canvas');
+        const sized = (width: number, height: number, scale = 1) =>
+          settled(async () => {
+            const { result } = await existingDaemonCommand(socketPath, {
+              action: 'evaluate',
+              script: '[innerWidth, innerHeight, devicePixelRatio]',
+            });
+            const shown = picture && (await loadImage(picture));
+            return (
+              JSON.stringify(result) === JSON.stringify([width, height, scale]) &&
+              shown?.width === width * scale &&
+              shown.height === height * scale
+            );
+          });
+        const watch = (screen?: { width: number; height: number }) => {
+          const stop = new AbortController();
+          let first: (image: Buffer) => void = () => {};
+          const opened = new Promise<Buffer>((resolve) => (first = resolve));
+          const done = (async () => {
+            for await (const frame of computer.view!('fields', stop.signal, screen)) {
+              first(frame.image);
+              picture = frame.image;
+            }
+          })().catch(() => {});
+          return {
+            opened,
+            close: async () => {
+              stop.abort();
+              await done;
+            },
+          };
+        };
+        await visit('/fields/', 8);
+        const phone = await focusOn(2, (field) => field.kind === 'tel');
+        await computer.control!('fields', { type: 'text', text: '555', field: phone.id });
+        await computer.control!('fields', { type: 'text', text: '999', field: 'stale:1' });
+        await computer.control!('fields', { type: 'key', key: 'Tab', field: phone.id });
+        await computer.control!('fields', { type: 'text', text: '4', field: phone.id });
+        await computer.control!('fields', { type: 'key', key: 'Shift+Tab', field: 'stale:1' });
+        assert.deepEqual(
+          (
+            await existingDaemonCommand(socketPath, {
+              action: 'evaluate',
+              script:
+                "['phone', 'guests'].map((name) => document.querySelector(`[name=${name}]`).value)",
+            })
+          ).result,
+          ['555', '4'],
+        );
+        await existingDaemonCommand(socketPath, {
+          action: 'evaluate',
+          script: "document.querySelector('textarea').value = 'long '.repeat(1000)",
+        });
+        const note = await focusOn(7, (field) => !!field.multiline);
+        assert.deepEqual([note.value, note.truncated], ['', true]);
+        const desktopWidth = page!.fields[1]![2];
+        const phoneView = watch({ width: 390, height: 700 });
+        const firstPhoneFrame = await loadImage(await phoneView.opened);
+        assert.equal(
+          firstPhoneFrame.width * 897,
+          firstPhoneFrame.height * 500,
+          `${firstPhoneFrame.width}x${firstPhoneFrame.height}`,
+        );
+        await sized(500, 897);
+        await settled(() => page!.fields[1]![2] > desktopWidth * 2);
+        const phoneBox = (await focusOn(1, (field) => field.kind === 'password')).box!;
+        assert.ok(phoneBox[2] > desktopWidth * 2, JSON.stringify(phoneBox));
+        await computer.act('fields', { action: 'reload', handoff: true });
+        await sized(500, 897);
+        const computerView = watch();
+        await computerView.opened;
+        await sized(1440, 900);
+        await computerView.close();
+        await sized(500, 897);
+        await phoneView.close();
+        await sized(1440, 900);
+        const secondPhone = watch({ width: 600, height: 800 });
+        await secondPhone.opened;
+        await sized(600, 800);
+        controller.abort();
+        await viewing?.catch(() => {});
+        await sized(600, 800);
+        await computer.act('fields', { action: 'snapshot' });
+        await sized(1440, 900);
+        await secondPhone.close();
+        await sized(1440, 900);
+      } finally {
+        controller.abort();
+        await viewing?.catch(() => {});
         await computer.dispose();
         await new Promise<void>((resolve) => server.close(() => resolve()));
         await rm(directory, { recursive: true, force: true });

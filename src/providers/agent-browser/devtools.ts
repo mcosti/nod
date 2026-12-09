@@ -130,7 +130,9 @@ const typingScript = (secrets: string[]) => String.raw`(() => {
       if (!ids.has(item)) ids.set(item, (globalThis.__nodFieldCount = (globalThis.__nodFieldCount ?? 0) + 1));
       return mark + ':' + ids.get(item);
     };
-    const leaks = ${secretMatch(secrets)};
+    const known = ${secretMatch(secrets)};
+    const card = (value) => (value.match(/\d(?:[ -]?\d){12,18}/g) ?? []).some((run) => [...run.replace(/\D/g, '')].reverse().reduce((sum, digit, index) => sum + (index % 2 ? [0, 2, 4, 6, 8, 1, 3, 5, 7, 9][digit] : Number(digit)), 0) % 10 === 0);
+    const leaks = (value) => known(value) || card(value);
     const hidden = (value) => vaulted.has(node) || /cc-|one-time-code|password/.test(says(node, 'autocomplete')) || leaks(value);
     const text = (value) => hidden(value) ? { value: '' } : value.length > 4096 ? { value: '', truncated: true } : { value };
     const field = (kind, extra) => {

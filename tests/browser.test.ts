@@ -2764,7 +2764,9 @@ test('the focused field a handoff reports never carries a password, a saved valu
      <label>Expiry<input id="expiry" type="month" autocomplete="cc-exp" value="2030-06"></label>
      <label>Answer<select id="answer"><option value="a">Synthetic-typed-secret</option><option value="b" selected>Blue</option></select></label>
      <label>Essay<textarea id="essay"></textarea></label>
-     <label>Reference<input id="formatted" value="4242 4242 4242 4241"></label>`,
+     <label>Reference<input id="formatted" value="4242 4242 4242 4241"></label>
+     <label>Card number<input id="typed-card" inputmode="numeric" value="4000 0566 5566 5556"></label>
+     <label>Pay with<select id="saved-card"><option value="4000056655665556">Visa ending 5556</option><option value="new" selected>A new card</option></select></label>`,
     { url: 'https://accounts.example.test/login' },
   );
   const { document } = dom.window;
@@ -2807,6 +2809,7 @@ test('the focused field a handoff reports never carries a password, a saved valu
       ['code', 'code'],
       ['note', 'text'],
       ['formatted', 'text'],
+      ['typed-card', 'numeric'],
     ] as const) {
       const field = await focused(id);
       assert.deepEqual([field?.kind, field?.value], [kind, '']);
@@ -2818,6 +2821,9 @@ test('the focused field a handoff reports never carries a password, a saved valu
     const expiry = await focused('expiry');
     assert.deepEqual([expiry?.kind, expiry?.value], ['date', '']);
     assert.deepEqual((await focused('answer'))?.options, [{ value: 'b', label: 'Blue' }]);
+    assert.deepEqual((await focused('saved-card'))?.options, [
+      { value: 'new', label: 'A new card' },
+    ]);
     document.querySelector<HTMLTextAreaElement>('#essay')!.value = 'long '.repeat(1000);
     const essay = await focused('essay');
     assert.deepEqual([essay?.value, essay?.truncated], ['', true]);

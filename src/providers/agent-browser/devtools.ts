@@ -954,7 +954,7 @@ export async function openDevtools(url: string, targetId: string, signal?: Abort
       );
     },
     async typing(secrets: string[]): Promise<BrowserHandoffPage | undefined> {
-      const frames = (await everyFrame(typingScript(secrets), 'focus')).flatMap((item) => {
+      const frames = (await everyFrame(typingScript(secrets), 'focus', false)).flatMap((item) => {
         const read = typingFrame.safeParse(item.value);
         return read.success ? [{ ...item, ...read.data }] : [];
       });
@@ -1038,12 +1038,15 @@ export async function openDevtools(url: string, targetId: string, signal?: Abort
       return read.success ? read.data : undefined;
     },
     async pick(value: string) {
-      return (await everyFrame(pickScript(value), 'focus')).some((item) => item.value === true);
+      return (await everyFrame(pickScript(value), 'focus', false)).some(
+        (item) => item.value === true,
+      );
     },
     async closePicker() {
       await everyFrame(
         `(() => { const node = ${active}; if (node && node === globalThis.__nodTyping) { node.blur(); node.focus(); } })()`,
         'focus',
+        false,
       );
     },
     async held() {

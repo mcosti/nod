@@ -2838,6 +2838,36 @@ test('the focused field a handoff reports never carries a password, a saved valu
   }
 });
 
+test('a frame whose page read fails does not hide the focused field in the other frames', async () => {
+  const dom = new JSDOM(`<label>Email<input id="email" type="email"></label>`, {
+    url: 'https://accounts.example.test/login',
+  });
+  const { document } = dom.window;
+  const isolated: Record<string, unknown> = {};
+  const inspector = await fakeDevtools({
+    document: 'loader-synthetic',
+    frames: [
+      { id: 'main', session: 'page', origin: 'https://accounts.example.test' },
+      { id: 'advert', session: 'page', origin: 'https://ads.example.test' },
+    ],
+    frameOf: {},
+    values: new Map(),
+    evaluate: (expression, frame) => {
+      if (frame.id === 'advert') throw new Error('Synthetic frame failure.');
+      return new Function('document', 'globalThis', `return ${expression}`)(document, isolated);
+    },
+  });
+  const devtools = await openDevtools(inspector.url, 'fixture-target');
+  try {
+    document.querySelector<HTMLInputElement>('#email')!.focus();
+    assert.equal((await devtools.typing([]))?.focus?.kind, 'email');
+  } finally {
+    devtools.close();
+    await inspector.close();
+    dom.window.close();
+  }
+});
+
 test('a list or date choice from the handoff reaches only the field that still has the focus', async () => {
   const dom = new JSDOM(
     `<select id="size"><option value="s">Small</option><option value="m">Medium</option><option value="l" disabled>Large</option></select>

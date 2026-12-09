@@ -7439,6 +7439,15 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await write(name, '한AB');
         frame = await show({ fields, focus: { ...named, value: '한A' }, taps: 6, typed: 6 });
         assert.equal(name.value, '한A');
+        await act(async () => name.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+        setValue(name, '한A하');
+        await act(async () => name.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: '하' })));
+        frame = await show({ fields, focus: { ...named, value: '한A하' }, taps: 6, typed: 7 });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 1600)); });
+        frame = await show({ fields, focus: { ...named, value: '' }, taps: 6, typed: 7 });
+        assert.equal(name.value, '', 'a value the page cleared itself clears the field above the keyboard');
+        await act(async () => name.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' })));
+        await settle();
         await tap(frame, 50, 50);
         assert.ok(document.activeElement === hidden[0], 'focus should be on hidden[0]');
         received.length = 0;

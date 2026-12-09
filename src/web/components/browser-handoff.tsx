@@ -111,6 +111,8 @@ export function BrowserHandoff({
   const holding = useRef<number | undefined>(undefined);
   const resync = useRef(false);
   const keyboardMode = useRef(false);
+  const lastEdit = useRef(0);
+  const pageValue = useRef<{ id: string; value: string }>(undefined);
   const focusShadow = useRef(false);
   const opening = useRef(0);
   const awaited = useRef(false);
@@ -363,16 +365,7 @@ export function BrowserHandoff({
       // Keys typed right after the tap reached the page through the hidden field.
       // The field above the keyboard starts from them.
       if (tapTyping.current && typed.current && current && !picked(current)) {
-        const known = fieldValueRef.current;
-        // The page may have reported a state from the middle of a composed word ("ㅎ" for "하").
-        const partial = typedStates.current
-          .filter((state) => state && known.endsWith(state))
-          .sort((a, b) => b.length - a.length)[0];
-        const value = known.endsWith(typed.current)
-          ? known
-          : partial
-            ? known.slice(0, known.length - partial.length) + typed.current
-            : known + typed.current;
+        const value = typedOver(fieldValueRef.current);
         resync.current = true;
         fieldValueRef.current = current.row ? codeInput(value, current.length).text : value;
         setFieldValue(fieldValueRef.current);
@@ -399,6 +392,8 @@ export function BrowserHandoff({
       return;
     }
     keyboardMode.current = false;
+    const before = pageValue.current?.id === next.id ? pageValue.current.value : undefined;
+    pageValue.current = { id: next.id, value: next.value };
     fieldKind.current = keyboardFor(next.kind);
     if (left?.id !== next.id) {
       const value = fieldValueRef.current;
@@ -409,9 +404,9 @@ export function BrowserHandoff({
       setFieldValue(next.value);
       freshField.current = true;
     } else if (
-      !composed.current &&
+      !typingNow() &&
       ((resync.current && readable(next)) ||
-        caughtUp(next) ||
+        caughtUp(next, before) ||
         pageFormatted(fieldValueRef.current, next.value))
     ) {
       resync.current = false;
@@ -478,15 +473,36 @@ export function BrowserHandoff({
 
   // Every typed input brings a new report. Once nothing is on its way, the page value is taken
   // When it is the start of the phone field's value (the page refused the rest) or continues it.
-  function caughtUp(field: BrowserHandoffField) {
+  function caughtUp(field: BrowserHandoffField, before: string | undefined) {
     const value = fieldValueRef.current;
     return (
       readable(field) &&
       !pending.current.length &&
       !sending.current &&
       field.value !== value &&
-      (value.startsWith(field.value) || field.value.startsWith(value))
+      (value.startsWith(field.value) ||
+        field.value.startsWith(value) ||
+        // The page changed the value itself, as a clear button does.
+        (before !== undefined && field.value !== before))
     );
+  }
+
+  // A keyboard can keep composing for a long time without ending.
+  // Samsung Keyboard composes across syllables, so only a recent edit counts as typing.
+  function typingNow() {
+    return (composed.current || composing.current) && performance.now() - lastEdit.current < 1500;
+  }
+
+  // What the page holds once the keys typed in the hidden field since the tap have reached it.
+  // The page may have reported a state from the middle of a composed word ("ㅎ" for "하").
+  function typedOver(known: string) {
+    const partial = typedStates.current
+      .filter((state) => state && known.endsWith(state))
+      .sort((a, b) => b.length - a.length)[0];
+    if (known.endsWith(typed.current)) return known;
+    return partial
+      ? known.slice(0, known.length - partial.length) + typed.current
+      : known + typed.current;
   }
 
   function send(input: BrowserHandoffInput) {
@@ -495,6 +511,7 @@ export function BrowserHandoff({
 
   function edit(text: string, composing = false) {
     composed.current = composing;
+    lastEdit.current = performance.now();
     resync.current = false;
     const current = fieldRef.current;
     if (!current) return;
@@ -573,6 +590,7 @@ export function BrowserHandoff({
     if (text) typedInput({ type: 'text', text });
     typed.current = next;
     typedStates.current.push(next);
+    lastEdit.current = performance.now();
   }
 
   function typing(event: React.SyntheticEvent<HTMLInputElement | HTMLTextAreaElement>) {

@@ -2970,7 +2970,7 @@ test('the phone field never sends Enter from pasted text, deletes one character 
   ]);
   const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
   assert.deepEqual(shadowEdit(`hi ${family}`, 'hi '), [{ type: 'key', key: 'Backspace' }]);
-  const code = { kind: 'code' as const, label: 'Code', masked: true };
+  const code = { kind: 'code' as const, label: 'Code', masked: true as const };
   const name = { kind: 'text' as const, label: 'Name' };
   assert.equal(movedOn(undefined, code, name, '428913').value, '••••••');
   assert.deepEqual(
@@ -7302,7 +7302,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.ok(document.activeElement === field, 'focus should be on field');
         await tap(frame, 50, 50);
         assert.ok(document.activeElement === hidden[3], 'focus should be on hidden[3]');
-        frame = await show({ fields, focus: email, taps: 2 });
+        frame = await show({ fields, focus: { ...email, value: 'owner@example.test.invalid2' }, taps: 2 });
         assert.ok(document.activeElement === field, 'focus should be on field');
         assert.deepEqual(drops, []);
         await act(async () => field.blur());
@@ -7311,7 +7311,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.deepEqual(drops.splice(0), ['email']);
         await tap(frame, 50, 50);
         assert.ok(document.activeElement === hidden[3], 'focus should be on hidden[3]');
-        frame = await show({ fields, focus: email, taps: 3 });
+        frame = await show({ fields, focus: { ...email, value: 'owner@example.test.invalid2' }, taps: 3 });
         field = shadow();
         assert.ok(document.activeElement === hidden[3], 'focus should be on hidden[3]');
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)); });
@@ -7368,6 +7368,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await settle();
         assert.deepEqual(received, [{ type: 'text', text: '7' }, { type: 'key', key: 'Backspace' }]);
         assert.equal(hidden[2].value, '');
+        await tap(frame, 5, 5);
+        await show({ fields, focus: null, taps: 5 });
+        assert.ok(document.activeElement === hidden[2], 'Keyboard stays open after a tap on a page without a field');
         await act(async () => hidden[0].focus());
         received.length = 0;
         await act(async () => hidden[0].dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
@@ -7397,13 +7400,20 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           { type: 'key', key: 'Backspace', field: 'synthetic:6' },
           { type: 'text', text: '한', field: 'synthetic:6' },
         ]);
+        const named = { id: 'synthetic:6', kind: 'text', label: 'Name', host: 'accounts.example.test' };
+        frame = await show({ fields, focus: { ...named, value: '한' }, taps: 6, typed: 5 });
+        assert.equal(name.value, '한');
+        received.length = 0;
+        await write(name, '한AB');
+        frame = await show({ fields, focus: { ...named, value: '한A' }, taps: 6, typed: 6 });
+        assert.equal(name.value, '한A');
         await tap(frame, 50, 50);
         assert.ok(document.activeElement === hidden[0], 'focus should be on hidden[0]');
         received.length = 0;
         await act(async () => hidden[0].dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
         hidden[0].value = 'ㅎ';
         await act(async () => hidden[0].dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true, inputType: 'insertCompositionText', data: 'ㅎ' })));
-        frame = await show({ fields, focus: { id: 'synthetic:7', kind: 'text', label: 'Note', host: 'accounts.example.test', value: '' }, taps: 7 });
+        frame = await show({ fields, focus: { id: 'synthetic:7', kind: 'text', label: 'Note', host: 'accounts.example.test', value: 'ㅎ' }, taps: 7 });
         await keyboardUp();
         await settle();
         assert.ok(document.activeElement === hidden[0], 'focus should be on hidden[0]');
@@ -7417,9 +7427,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await compose(note, ['하ㄴ', '한']);
         assert.equal(note.value, '한');
         assert.deepEqual(received, [
-          { type: 'text', text: 'ㅎ' },
-          { type: 'key', key: 'Backspace' },
-          { type: 'text', text: '하' },
+          { type: 'text', text: 'ㅎ', field: 'synthetic:7' },
+          { type: 'key', key: 'Backspace', field: 'synthetic:7' },
+          { type: 'text', text: '하', field: 'synthetic:7' },
           { type: 'text', text: 'ㄴ', field: 'synthetic:7' },
           { type: 'key', key: 'Backspace', field: 'synthetic:7' },
           { type: 'key', key: 'Backspace', field: 'synthetic:7' },
@@ -7449,13 +7459,21 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.doesNotMatch(streams.at(-1), /width=/);
         assert.deepEqual(received, []);
         assert.equal(document.querySelector('.browser-handoff-field, .browser-handoff-over'), null);
-        await show({ fields, focus: size });
+        frame = await show({ fields, focus: size });
         const over = document.querySelector('.browser-handoff-screen select.browser-handoff-over');
         received.length = 0;
         over.value = 'm';
         await act(async () => over.dispatchEvent(new Event('change', { bubbles: true })));
         await settle();
         assert.deepEqual(received, [{ type: 'choose', value: 'm', field: 'synthetic:3' }]);
+        await act(async () => over.focus());
+        await act(async () => frame.dispatchEvent(
+          new dom.window.MouseEvent('mousedown', { button: 0, clientX: 50, clientY: 20, bubbles: true, cancelable: true }),
+        ));
+        assert.ok(
+          document.activeElement === document.querySelector('.browser-handoff-screen'),
+          'a click on the page gives the screen the keys again',
+        );
       } finally {
         await act(async () => root.unmount());
         dom.window.close();

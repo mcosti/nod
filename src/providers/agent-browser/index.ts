@@ -73,6 +73,7 @@ interface BrowserState {
   skipUp?: boolean;
   layoutUnsure?: boolean;
   taps?: number;
+  keystrokes?: number;
   privateDocument?: string;
   sealedDocument?: string;
   checkoutAmounts?: { document: string; amounts: Map<string, number> };
@@ -2680,6 +2681,8 @@ export function createAgentBrowserComputer(options: {
             delete state.picker;
             state.taps = (state.taps ?? 0) + 1;
           }
+          if (input.type === 'text' || input.type === 'key')
+            state.keystrokes = (state.keystrokes ?? 0) + 1;
           poke();
         }
         if (input.type !== 'text' && input.type !== 'key') return;
@@ -2776,7 +2779,15 @@ export function createAgentBrowserComputer(options: {
           if (picker && picker !== state.picker) await devtools.closePicker();
           state.picker = picker;
         }
-        return page && state.taps ? { ...page, taps: state.taps } : page;
+        // The counts change the report after every tap and every typed input.
+        // So a view hears back even when the page refused what was typed.
+        return (
+          page && {
+            ...page,
+            ...(state.taps ? { taps: state.taps } : {}),
+            ...(state.keystrokes ? { typed: state.keystrokes } : {}),
+          }
+        );
       } finally {
         devtools.close();
       }

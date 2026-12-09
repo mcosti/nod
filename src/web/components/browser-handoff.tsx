@@ -15,6 +15,7 @@ import {
   aimed,
   backFromEmpty,
   codeInput,
+  graphemes,
   controlFor,
   keyboardFor,
   keyboardKinds,
@@ -105,6 +106,11 @@ export function BrowserHandoff({
   const composed = useRef(false);
   const composing = useRef(false);
   const tapTyping = useRef(false);
+  const typedStates = useRef<string[]>([]);
+  const held = useRef<BrowserHandoffInput[]>([]);
+  const holding = useRef<number | undefined>(undefined);
+  const resync = useRef(false);
+  const keyboardMode = useRef(false);
   const focusShadow = useRef(false);
   const opening = useRef(0);
   const awaited = useRef(false);
@@ -282,6 +288,9 @@ export function BrowserHandoff({
     void flush().catch(() => {});
   }
 
+  const latestQueue = useRef(queue);
+  latestQueue.current = queue;
+
   function zoom(element: HTMLImageElement) {
     const box = element.getBoundingClientRect();
     if (!box.width || !box.height || !naturalSize.width || !naturalSize.height) return null;
@@ -327,6 +336,7 @@ export function BrowserHandoff({
 
   function forget() {
     typed.current = '';
+    typedStates.current = [];
     for (const input of sentinels.current.values()) input.value = '';
   }
 
@@ -354,7 +364,16 @@ export function BrowserHandoff({
       // The field above the keyboard starts from them.
       if (tapTyping.current && typed.current && current && !picked(current)) {
         const known = fieldValueRef.current;
-        const value = known.endsWith(typed.current) ? known : known + typed.current;
+        // The page may have reported a state from the middle of a composed word ("ㅎ" for "하").
+        const partial = typedStates.current
+          .filter((state) => state && known.endsWith(state))
+          .sort((a, b) => b.length - a.length)[0];
+        const value = known.endsWith(typed.current)
+          ? known
+          : partial
+            ? known.slice(0, known.length - partial.length) + typed.current
+            : known + typed.current;
+        resync.current = true;
         fieldValueRef.current = current.row ? codeInput(value, current.length).text : value;
         setFieldValue(fieldValueRef.current);
         freshField.current = false;
@@ -373,12 +392,13 @@ export function BrowserHandoff({
   function focused(next: BrowserHandoffField | null) {
     const left = fieldRef.current;
     if (!next) {
-      holder()?.blur();
+      if (!keyboardMode.current) holder()?.blur();
       fieldRef.current = undefined;
       setField(undefined);
       setMovedFrom(undefined);
       return;
     }
+    keyboardMode.current = false;
     fieldKind.current = keyboardFor(next.kind);
     if (left?.id !== next.id) {
       const value = fieldValueRef.current;
@@ -388,7 +408,13 @@ export function BrowserHandoff({
       fieldValueRef.current = next.value;
       setFieldValue(next.value);
       freshField.current = true;
-    } else if (!composed.current && pageFormatted(fieldValueRef.current, next.value)) {
+    } else if (
+      !composed.current &&
+      ((resync.current && readable(next)) ||
+        caughtUp(next) ||
+        pageFormatted(fieldValueRef.current, next.value))
+    ) {
+      resync.current = false;
       fieldValueRef.current = next.value;
       setFieldValue(next.value);
     }
@@ -412,14 +438,55 @@ export function BrowserHandoff({
       return;
     }
     fields.current = next.fields;
-    if (next.taps !== tapsSeen.current) {
+    const tappedOn = next.taps !== tapsSeen.current;
+    if (tappedOn) {
       tapsSeen.current = next.taps;
       awaited.current = false;
     }
-    const mark = JSON.stringify([next.focus, next.taps]);
-    if (mark === reported.current) return;
-    reported.current = mark;
-    focused(next.focus);
+    const mark = JSON.stringify([next.focus, next.taps, next.typed]);
+    if (mark !== reported.current) {
+      reported.current = mark;
+      focused(next.focus);
+    }
+    if (!tappedOn || !held.current.length) return;
+    // Keys typed before the page reported the tapped field go to that field only.
+    window.clearTimeout(holding.current);
+    const typedFirst = held.current;
+    held.current = [];
+    // Reports arrive in the stream's closure; the current render's queue knows the view is live.
+    for (const input of typedFirst) latestQueue.current(aimed(input, next.focus?.id));
+  }
+
+  function readable(field: BrowserHandoffField) {
+    return field.kind !== 'password' && !field.masked && !field.truncated;
+  }
+
+  // Typing from the hidden field right after a tap waits for the report of the tapped field.
+  // It never lands in the field that had the focus before a tap the browser dropped.
+  function typedInput(input: BrowserHandoffInput) {
+    if (awaited.current && tapTyping.current) {
+      held.current.push(input);
+      window.clearTimeout(holding.current);
+      holding.current = window.setTimeout(() => {
+        held.current = [];
+      }, 2000);
+      return;
+    }
+    if (tapTyping.current && fieldRef.current) return send(input);
+    queue(input);
+  }
+
+  // Every typed input brings a new report. Once nothing is on its way, the page value is taken
+  // When it is the start of the phone field's value (the page refused the rest) or continues it.
+  function caughtUp(field: BrowserHandoffField) {
+    const value = fieldValueRef.current;
+    return (
+      readable(field) &&
+      !pending.current.length &&
+      !sending.current &&
+      field.value !== value &&
+      (value.startsWith(field.value) || field.value.startsWith(value))
+    );
   }
 
   function send(input: BrowserHandoffInput) {
@@ -428,6 +495,7 @@ export function BrowserHandoff({
 
   function edit(text: string, composing = false) {
     composed.current = composing;
+    resync.current = false;
     const current = fieldRef.current;
     if (!current) return;
     const value = current.row ? codeInput(text, current.length).text : text;
@@ -482,6 +550,7 @@ export function BrowserHandoff({
       if (awaited.current) {
         typeHere();
         tapTyping.current = true;
+        keyboardMode.current = false;
       } else if (current && document.activeElement !== shadow.current) {
         if (picked(current)) opening.current = 0;
         else typeHere();
@@ -494,21 +563,23 @@ export function BrowserHandoff({
   }
 
   function retype(next: string) {
-    const before = Array.from(typed.current);
-    const after = Array.from(next);
+    const before = graphemes(typed.current);
+    const after = graphemes(next);
     let same = 0;
     while (same < before.length && same < after.length && before[same] === after[same]) same++;
-    for (let index = same; index < before.length; index++) queue({ type: 'key', key: 'Backspace' });
+    for (let index = same; index < before.length; index++)
+      typedInput({ type: 'key', key: 'Backspace' });
     const text = after.slice(same).join('');
-    if (text) queue({ type: 'text', text });
+    if (text) typedInput({ type: 'text', text });
     typed.current = next;
+    typedStates.current.push(next);
   }
 
   function typing(event: React.SyntheticEvent<HTMLInputElement | HTMLTextAreaElement>) {
     const [line = '', ...rest] = event.currentTarget.value.split('\n');
     retype(line);
     if (rest.length) {
-      queue({ type: 'key', key: 'Enter' });
+      typedInput({ type: 'key', key: 'Enter' });
       return forget();
     }
     if (!(event.nativeEvent as InputEvent).isComposing && line.length > 64) forget();
@@ -518,7 +589,7 @@ export function BrowserHandoff({
     if (event.nativeEvent.isComposing || event.key === 'Backspace' || !namedKeys.has(event.key))
       return;
     event.preventDefault();
-    queue({ type: 'key', key: `${event.shiftKey ? 'Shift+' : ''}${event.key}` });
+    typedInput({ type: 'key', key: `${event.shiftKey ? 'Shift+' : ''}${event.key}` });
     forget();
   }
 
@@ -530,9 +601,11 @@ export function BrowserHandoff({
     if (kind === 'down') {
       typedLast.current = false;
       if (holder()) {
-        event.preventDefault();
+        // On a phone the keyboard stays up; on a computer the screen takes the keys again.
+        if (touch) event.preventDefault();
         forget();
-      } else if (!touch) screen.current?.focus();
+      }
+      if (!touch) screen.current?.focus();
       pressed.current = { ...at, button };
     }
     if (kind === 'up') pressed.current = null;
@@ -1187,7 +1260,11 @@ export function BrowserHandoff({
             <Button
               variant="ghost"
               size="icon"
-              onClick={typeHere}
+              onClick={() => {
+                keyboardMode.current = true;
+                tapTyping.current = false;
+                typeHere();
+              }}
               disabled={!live || busy}
               aria-label="Keyboard"
               title="Keyboard"

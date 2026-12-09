@@ -93,6 +93,7 @@ export const browserHandoffPage = z
     focus: browserHandoffField.nullable(),
     fields: z.array(box).max(300),
     taps: z.number().int().min(1).optional(),
+    typed: z.number().int().min(1).optional(),
   })
   .strict();
 
